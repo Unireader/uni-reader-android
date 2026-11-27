@@ -219,6 +219,7 @@ internal class ScratchTiles(
             return
         }
         var allShown = true
+        frameTiles += (i1 - i0 + 1) * (j1 - j0 + 1)
         for (i in i0..i1) for (j in j0..j1) {
             val left = (i * T - bx) * s
             val top = (j * T - by) * s
@@ -228,6 +229,7 @@ internal class ScratchTiles(
                 t.bmp?.let { c.drawBitmap(it, null, dst, bmpPaint) }
             } else {
                 allShown = false
+                frameMissing++
                 // 旧缩放那套能整块顶上就用它；顶不全时笔迹少就直接画，多了就把有的那几块先贴上
                 if (!drawOld(c, dst, ox, oy, zoom, partial = false)) {
                     if (isLight()) direct(c, dst) else drawOld(c, dst, ox, oy, zoom, partial = true)
@@ -241,6 +243,14 @@ internal class ScratchTiles(
             startWait()
         }
     }
+
+    // ---- 逐帧打点（画板卡顿排查，2026-11-27）：ScratchCanvas 每帧读完清零 ----
+    /** 这一帧视口里的块数 / 其中还没出图的块数 */
+    var frameTiles = 0
+    var frameMissing = 0
+
+    /** 当前缓存的块数（含旧缩放那套） */
+    fun tileCount(): Int = cur.size + old.size
 
     /** 视口里的笔迹点数是否少于 [DIRECT_MAX_PTS]（按缓存的包围盒粗筛，超了就停） */
     private fun lightInView(ox: Float, oy: Float, zoom: Float, w: Int, h: Int): Boolean {

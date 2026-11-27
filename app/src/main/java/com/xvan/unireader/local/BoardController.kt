@@ -72,6 +72,9 @@ class BoardController(
     companion object {
         const val TAG = "UniReader/Board"
 
+        /** 卡顿排查打点（与画布的逐帧汇总同一个标签） */
+        const val PERF = "UniReader/BoardPerf"
+
         /** 图片文件的扩展名兜底顺序（`image` 表没登记时逐个试；同 Mac `ImageAssets.passthroughExts`） */
         val IMAGE_EXTS = listOf("png", "jpg", "gif", "webp", "jpeg")
 
@@ -155,7 +158,12 @@ class BoardController(
         canvas.visibility = View.GONE
         canvas.emptyHintTitle = a.getString(R.string.board_empty_hint)
         canvas.pullHintText = a.getString(R.string.board_pull_hint)
-        canvas.onStrokeEnd = { pen, pts -> pushUndo(); commitInk(pen, pts); maybeAutoAppend() }
+        canvas.onStrokeEnd = { pen, pts ->
+            val t0 = System.nanoTime()
+            pushUndo(); commitInk(pen, pts); maybeAutoAppend()
+            val ms = (System.nanoTime() - t0) / 1e6
+            if (ms > 2) Log.i(PERF, "收笔主线程 ${"%.1f".format(ms)}ms（撤销快照 + 乐观落地 + 提前加页判断）")
+        }
         canvas.onEraseBegin = { before -> pushUndo(before) }
         canvas.onEraseFinish = { snapshot -> commitErase(snapshot) }
         // 框选生效时画布上已经是新位置：撤销要的是改之前的那份 = 现状里把改过的几条换回 before
@@ -709,6 +717,7 @@ class BoardController(
         val b = board
         if (q == null || b == null || !pageSet.paged) { done?.invoke(); return }
         val n = count.coerceIn(1, BoardPaging.MAX_PAGES)
+        val tAdd = android.os.SystemClock.uptimeMillis()
         submitWrite(q, "画板加页 ×$n ${b.id.take(8)}", { s ->
             runCatching {
                 s.transaction {
@@ -725,8 +734,11 @@ class BoardController(
         }, { ps ->
             done?.invoke()
             if (board?.id != b.id) return@submitWrite
+            val tApply = System.nanoTime()
             applyPages(ps, append = true)
             updateBar()
+            Log.i(PERF, "加页 ×$n：写库到回主线程 ${android.os.SystemClock.uptimeMillis() - tAdd}ms，" +
+                "换页表 ${"%.1f".format((System.nanoTime() - tApply) / 1e6)}ms，现 ${ps.pages.size} 页")
         })
     }
 
@@ -921,9 +933,14 @@ class BoardController(
         canvas.addCommitted(Stroke(0, pen, pts, id))
         pendingInk.add(id)
         recentInk[id] = android.os.SystemClock.uptimeMillis()
+        val tSubmit = android.os.SystemClock.uptimeMillis()
         q.submit("画板落笔 点数=${pts.size}", { s ->
+            val tRun = android.os.SystemClock.uptimeMillis()
             runCatching { ensureRow(s, b); s.insertBoardStroke(b.id, pen, pts, id, ps) }
-                .onSuccess { Log.i(TAG, "画板落笔 点数=${pts.size} id=${id.take(8)}") }
+                .onSuccess {
+                    Log.i(TAG, "画板落笔 点数=${pts.size} id=${id.take(8)}")
+                    Log.i(PERF, "落笔写库：排队 ${tRun - tSubmit}ms，写 ${android.os.SystemClock.uptimeMillis() - tRun}ms")
+                }
                 .onFailure { Log.e(TAG, "画板落笔写库失败（这一笔会丢）", it) }
                 .isSuccess
         }, { ok ->

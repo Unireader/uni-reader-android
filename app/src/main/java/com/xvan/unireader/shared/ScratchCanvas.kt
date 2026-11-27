@@ -548,6 +548,7 @@ class ScratchCanvas @JvmOverloads constructor(
      *   回推还没到」之间会露出空窗，肉眼就是上一笔闪一下。判据在 `PadScratch.applyStrokes`。
      */
     fun setStrokes(list: List<Stroke>, keep: List<Stroke> = emptyList()) {
+        val tS = System.nanoTime()
         // 框选拖动中被整表换掉：拿出来的那几条已经不在新表里的位置上了，这次拖动作废（选中集下面按多边形重判）
         if (lassoDrag != null) abortLassoDrag()
         val next = ArrayList<Stroke>(list.size + keep.size)
@@ -570,12 +571,21 @@ class ScratchCanvas @JvmOverloads constructor(
             lassoLog("提交后 ${android.os.SystemClock.uptimeMillis() - lastCommitAt}ms 收到整表：" +
                 "${next.size} 条，删 ${removed.size} 加 ${added.size}，其中提交前的旧位置 $back 条")
         }
+        val tDiff = System.nanoTime()
         strokes.clear()
         strokes.addAll(next)
         strokesChanged(removed, added)
         refreshLassoSelection()
         clampViewport()
         invalidate()
+        val tEnd = System.nanoTime()
+        if (next.size >= 50 || tEnd - tS > 4_000_000L) {
+            android.util.Log.i(
+                "UniReader/BoardPerf",
+                "整表替换 ${next.size} 条（删 ${removed.size} 加 ${added.size}）：比对 ${"%.1f".format((tDiff - tS) / 1e6)}ms，" +
+                    "换表 + 通知块 ${"%.1f".format((tEnd - tDiff) / 1e6)}ms（主线程）",
+            )
+        }
     }
 
     /**
@@ -1868,7 +1878,71 @@ class ScratchCanvas @JvmOverloads constructor(
     /** minimap：分页画板没有（有页码，同 Mac） */
     private fun showMinimap() = minimapOn && hasContent() && !paged
 
+    // ---------- 逐帧计时（画板卡顿排查，2026-11-27，logcat 标签 UniReader/BoardPerf） ----------
+    //
+    // 每帧记 onDraw 各段耗时与帧间隔；停止出帧 400ms 后汇总成一行（帧数、平均 / 最长绘制、超 16ms 帧数、
+    // 最长帧间隔、缺块帧数、笔迹条数 / 点数 / 页数），只在连着出了 ≥ 8 帧时打（滚动 / 捏合 / 写字才有）。
+    private val perf = FramePerf()
+
+    private inner class FramePerf {
+        var frames = 0
+        var slow = 0
+        var totalNs = 0L
+        var maxNs = 0L
+        var maxGapNs = 0L
+        var lastStart = 0L
+        var pagesNs = 0L
+        var picsNs = 0L
+        var tilesNs = 0L
+        var tilesMaxNs = 0L
+        var missFrames = 0
+        var missTiles = 0
+        var visTiles = 0
+        val flush = Runnable { report() }
+
+        fun frame(start: Long, end: Long, pg: Long, pc: Long, tl: Long) {
+            if (lastStart != 0L && start - lastStart < 200_000_000L) maxGapNs = max(maxGapNs, start - lastStart)
+            lastStart = start
+            val d = end - start
+            frames++
+            totalNs += d
+            if (d > maxNs) maxNs = d
+            if (d > 16_000_000L) slow++
+            pagesNs += pg; picsNs += pc; tilesNs += tl
+            if (tl > tilesMaxNs) tilesMaxNs = tl
+            visTiles += tiles.frameTiles
+            if (tiles.frameMissing > 0) { missFrames++; missTiles += tiles.frameMissing }
+            tiles.frameTiles = 0; tiles.frameMissing = 0
+            removeCallbacks(flush)
+            postDelayed(flush, 400)
+        }
+
+        fun report() {
+            if (frames >= 8) {
+                fun ms(ns: Long) = "%.1f".format(ns / 1e6)
+                android.util.Log.i(
+                    "UniReader/BoardPerf",
+                    "出帧 $frames：绘制平均 ${ms(totalNs / frames)}ms 最长 ${ms(maxNs)}ms，超16ms $slow 帧，" +
+                        "最长帧间隔 ${ms(maxGapNs)}ms；分段累计 页 ${ms(pagesNs)} 图 ${ms(picsNs)} " +
+                        "笔迹块 ${ms(tilesNs)}（单帧最长 ${ms(tilesMaxNs)}）ms；" +
+                        "缺块帧 $missFrames（缺块共 $missTiles / 视口块共 $visTiles）；" +
+                        "笔迹 ${strokes.size} 条 ${strokes.sumOf { it.pts.size }} 点，页 $pageCount，" +
+                        "缓存块 ${tiles.tileCount()}，缩放 ${"%.2f".format(zoom)}" +
+                        if (pinching) "（捏合中）" else "",
+                )
+            }
+            frames = 0; slow = 0; totalNs = 0; maxNs = 0; maxGapNs = 0; lastStart = 0
+            pagesNs = 0; picsNs = 0; tilesNs = 0; tilesMaxNs = 0
+            missFrames = 0; missTiles = 0; visTiles = 0
+        }
+    }
+
     override fun onDraw(canvas: Canvas) {
+        val tA = System.nanoTime()
+        drawFrame(canvas, tA)
+    }
+
+    private fun drawFrame(canvas: Canvas, tA: Long) {
         if (paged) {
             // 分页：页外 = 界面底色，每页纸色底 + 背景模板（无限画布的点阵 / 原点十字不画）
             canvas.drawColor(voidColor)
@@ -1877,12 +1951,15 @@ class ScratchCanvas @JvmOverloads constructor(
             canvas.drawColor(bgColor)
             drawPattern(canvas)
         }
+        val tB = System.nanoTime()
         drawPageUnder(canvas)   // 底纹之上、笔迹之下（页图只是参照物，墨永远在最上面）
         drawPics(canvas)        // 画板笔记的图：同样在笔迹之下（笔迹永远能写在图上）
+        val tC = System.nanoTime()
         // 成形笔迹走分块位图（拖动时只贴图）；缺块的地方才直接画
         val z = zoom
         ink.deferRebuild = pinching   // 捏合中别重建几何，canvas 缩放顶一拍（同页内）
         tiles.draw(canvas, ox, oy, z, width, height, pinching, drawDirect)
+        val tD = System.nanoTime()
         drawLassoDrag(canvas)   // 框选拖动中：被拿出来的那几条画在变换后的位置
         livePen?.let { ink.drawScratchLive(canvas, it, livePts, ox, oy, z) }
         drawLassoOverlay(canvas)
@@ -1895,6 +1972,7 @@ class ScratchCanvas @JvmOverloads constructor(
         }
         if (showMinimap()) drawMinimap(canvas)
         if (paged) drawPullHint(canvas)
+        perf.frame(tA, System.nanoTime(), tB - tA, tC - tB, tD - tC)
     }
 
     /**
