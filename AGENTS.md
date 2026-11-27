@@ -170,10 +170,12 @@ python3 tools/icons/gen.py --sheet   # 顺带出 tools/icons/sheet.png 对照大
   kind=1 时盖一层「Mac 正在看 Markdown 笔记」。图片按 `GET /image?h=<sha>` 取（`pad/BoardImageFetcher`）。
   · 图片（kind=2）画在底纹之上、笔迹之下（`ScratchCanvas.setPics`）。**模式1 能编辑**（`ScratchCanvas.picsEditable`，2026-10-29）：
   随框选一起挪 / 缩放（`LassoEdit.picsAfter` → `updateBoardImageRect`，分页按上沿重新归页）、长按一张 → 看原图 / 删除、⋯「插入图片…」
-  （最长边 400 画布点，同 Mac）；模式2 仍只显示（线格式没有改图片的消息）。分页画板手指长按某一页 = 那一页的页菜单（`onPageLongPress`）。
+  （最长边 400 画布点，同 Mac）；模式2 仍只显示（线格式没有改图片的消息）。分页画板在页上长按弹页菜单 2026-11-27 已去掉（用户：容易误触），页操作只走工具条「页面」键。
   · **分页画板（v17，`../docs/BOARD-NOTE-PLAN.md §9`）**：有 `board_page` 行 = 分页。契约（布局 `(-W/2, i×(H+24), W, H)`、
   模板 u8 与几何、尺寸预设）只在 `shared/BoardPaging.kt`（↔ Mac `BoardModel.swift`，`BoardPagingTest` ↔ `spike/board-store-test.swift`）；
   画法与视口（页宽适配 / 横向夹页宽 / 到底上拉加页 / 页码）只在 `ScratchCanvas.setPages` 那一份，两模式共用。
+  模式1 **提前加页**（2026-11-27）：看到倒数 2 页内、且末尾 2 页上写过东西 → 先补 2 页（`BoardController.maybeAutoAppend`）；只是打开看一眼不加。
+  末尾追加**不重读内容、不清撤销栈**（前面的页布局没变），只换页表——原先走 `pageOp` 整篇重读，页多字多时一加页就卡。
   画布上一律画布坐标；模式1 落库时按「第一个点（图片按上沿）所在页」换成**页内坐标** + payload `page`
   （换算只在 `local/store/BoardPageSet`）。插页 / 删页 / 改尺寸**只写 `board_page`**（删页连同 `page` 指向它的条目删行），
   写完整篇重读——页内坐标不变，重读时按新布局自然挪位，没变的条目一行不重写。模式2 收 `boardPages`(0x56)，

@@ -79,7 +79,7 @@ class ScratchCanvas @JvmOverloads constructor(
 
     /**
      * 分页画板：手指在某一页上**长按**（不动、0.5 秒）→ 那一页的页菜单（插页 / 背景 / 删页），同 Mac 在页上点右键。
-     * 参数是页下标（0 起）。不设 = 不认长按（模式2 / 草稿纸）。
+     * 参数是页下标（0 起）。不设 = 不认长按。模式1 画板 2026-11-27 起也不设了（用户：容易误触），现在没人用。
      */
     var onPageLongPress: ((page: Int) -> Unit)? = null
     private var longPressFired = false
@@ -403,6 +403,12 @@ class ScratchCanvas @JvmOverloads constructor(
     fun currentPageIndex(): Int {
         val l = pageLayout ?: return 0
         return l.indexForY(oy + viewHdp() / (2 * zoom))
+    }
+
+    /** 视口底边所在的页（0 起；宿主据此判断「快看到末尾了」提前加页） */
+    fun lastVisiblePageIndex(): Int {
+        val l = pageLayout ?: return 0
+        return l.indexForY(oy + viewHdp() / max(zoom, 0.0001f))
     }
 
     /** 分页：第 [i] 页页顶、按页宽适配（缩放上限 2，同 Mac `pageTop`）——宿主的「跳页」，算用户动了视口 */

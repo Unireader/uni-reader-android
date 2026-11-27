@@ -37,6 +37,7 @@ import com.xvan.unireader.shared.setTextIfChanged
 import com.xvan.unireader.shared.showAlert
 import java.io.File
 import kotlin.math.abs
+import kotlin.math.max
 import org.json.JSONObject
 
 /**
@@ -73,6 +74,12 @@ class BoardController(
 
         /** 图片文件的扩展名兜底顺序（`image` 表没登记时逐个试；同 Mac `ImageAssets.passthroughExts`） */
         val IMAGE_EXTS = listOf("png", "jpg", "gif", "webp", "jpeg")
+
+        /** 看到倒数第几页起提前加页 */
+        const val AUTO_AHEAD = 2
+
+        /** 提前加页一次加几页 */
+        const val AUTO_BATCH = 2
 
         /**
          * 新建一篇画板（书库页 / 阅读界面共用）：写 `board_note`，分页再写初始页（sort_key 1…N，整本同尺寸同背景）。
@@ -148,7 +155,7 @@ class BoardController(
         canvas.visibility = View.GONE
         canvas.emptyHintTitle = a.getString(R.string.board_empty_hint)
         canvas.pullHintText = a.getString(R.string.board_pull_hint)
-        canvas.onStrokeEnd = { pen, pts -> pushUndo(); commitInk(pen, pts) }
+        canvas.onStrokeEnd = { pen, pts -> pushUndo(); commitInk(pen, pts); maybeAutoAppend() }
         canvas.onEraseBegin = { before -> pushUndo(before) }
         canvas.onEraseFinish = { snapshot -> commitErase(snapshot) }
         // 框选生效时画布上已经是新位置：撤销要的是改之前的那份 = 现状里把改过的几条换回 before
@@ -161,9 +168,9 @@ class BoardController(
         // 图片（模式1）：跟笔迹一起被框选挪 / 缩放；长按一张 → 看大图 / 删除（同 Mac 双击看大图、右键删）
         canvas.picsEditable = true
         canvas.onPicLongPress = { p -> showPicMenu(p) }
-        canvas.onViewportChanged = { updateBar(); scheduleViewportSave() }
+        canvas.onViewportChanged = { updateBar(); scheduleViewportSave(); maybeAutoAppend() }
         canvas.onPullAddPage = { appendPages(1) }
-        canvas.onPageLongPress = { i -> showPagesPanel(i) }   // 在页上长按 = 这一页的菜单（同 Mac 右键）
+        // 在页上长按弹页菜单 2026-11-27 去掉（用户：容易误触）；页操作只走工具条的「页面」键
         canvas.tools = { toolsProvider?.invoke() }
         canvas.picSource = ScratchCanvas.BoardPicSource { key, cb -> loadImage(key, cb) }
 
@@ -381,9 +388,9 @@ class BoardController(
     }
 
     /** 换一份页：画布按新布局排页（分页 ↔ 无限的切换由画布自己重新摆放） */
-    private fun applyPages(ps: BoardPageSet) {
+    private fun applyPages(ps: BoardPageSet, append: Boolean = false) {
         pageSet = ps
-        layoutGen++
+        if (!append) layoutGen++   // 只在末尾追加：前面的页没挪，排队中的落笔归页仍然对
         val t = IntArray(ps.pages.size) { BoardPaging.templateCode(ps.pages[it].template) }
         canvas.setPages(ps.layout.width, ps.layout.height, t)
     }
@@ -692,17 +699,64 @@ class BoardController(
 
     // ---------- 页操作（写 board_page → 重读；按页 id 做，别拿下标——排队期间下标可能已经变了） ----------
 
-    /** 在末尾加 [count] 页（沿用末页的尺寸与背景；到底上拉加页走这里） */
-    fun appendPages(count: Int) {
-        pageOp("画板加页 ×$count") { s, b, pages ->
-            val last = pages.lastOrNull() ?: return@pageOp
-            val now = Iso.now()
-            for (k in 0 until count.coerceIn(1, BoardPaging.MAX_PAGES)) {
-                s.upsertBoardPage(
-                    BoardPage(newBoardId(), b.id, last.sortKey + k + 1, last.width, last.height, last.template, now, now),
-                )
-            }
-        }
+    /**
+     * 在末尾加 [count] 页（沿用末页的尺寸与背景；到底上拉加页、提前加页都走这里）。
+     * 只追加不动前面的页：已有页的布局一点不变，笔迹 / 图片的画布坐标和撤销栈都还对，
+     * 所以**不重读内容、不清撤销栈**，只把页表读回来换上（原先走 [pageOp] 整篇重读，页多字多时一加页就卡一下）。
+     */
+    fun appendPages(count: Int, done: (() -> Unit)? = null) {
+        val q = queue
+        val b = board
+        if (q == null || b == null || !pageSet.paged) { done?.invoke(); return }
+        val n = count.coerceIn(1, BoardPaging.MAX_PAGES)
+        submitWrite(q, "画板加页 ×$n ${b.id.take(8)}", { s ->
+            runCatching {
+                s.transaction {
+                    val last = s.boardPages(b.id).lastOrNull() ?: return@transaction
+                    val now = Iso.now()
+                    for (k in 0 until n) {
+                        s.upsertBoardPage(
+                            BoardPage(newBoardId(), b.id, last.sortKey + k + 1, last.width, last.height, last.template, now, now),
+                        )
+                    }
+                }
+            }.onFailure { Log.e(TAG, "画板加页写库失败", it) }
+            BoardPageSet(s.boardPages(b.id))
+        }, { ps ->
+            done?.invoke()
+            if (board?.id != b.id) return@submitWrite
+            applyPages(ps, append = true)
+            updateBar()
+        })
+    }
+
+    // ---------- 提前加页：看到末尾几页、且末尾已经写过东西，就先在后面补几页，不用拖到底再上拉 ----------
+
+    private var autoAppending = false
+    private var tailProbeKey = 0L
+    private var tailProbeHit = false
+
+    private fun maybeAutoAppend() {
+        if (autoAppending || !pageSet.paged || !canvas.paged) return
+        if (!canvas.viewportTouched) return   // 只是打开看一眼不加页（加页会写库、随同步出去）
+        val n = canvas.pageCount
+        if (n <= 0 || canvas.lastVisiblePageIndex() < n - AUTO_AHEAD) return
+        if (!tailHasContent(n)) return
+        autoAppending = true
+        Log.i(TAG, "提前加页：看到第 ${canvas.lastVisiblePageIndex() + 1}/$n 页，补 $AUTO_BATCH 页")
+        appendPages(AUTO_BATCH) { autoAppending = false }
+    }
+
+    /** 末尾 [AUTO_AHEAD] 页上有没有笔迹 / 图片（按页数 + 笔迹表缓存，滚动时每帧调也只扫一次） */
+    private fun tailHasContent(n: Int): Boolean {
+        val list = canvas.strokeList()
+        val key = (n.toLong() shl 40) xor (System.identityHashCode(list).toLong() shl 20) xor list.size.toLong()
+        if (key == tailProbeKey) return tailProbeHit
+        val y0 = BoardPaging.Layout(pageSet.layout.width, pageSet.layout.height, n).originY(max(0, n - AUTO_AHEAD))
+        tailProbeHit = list.any { st -> st.pts.any { it.y >= y0 } } ||
+            canvas.picList().any { it.y + it.h >= y0 }
+        tailProbeKey = key
+        return tailProbeHit
     }
 
     /** 在 [anchorId] 那页的前 / 后插一页：sort_key 取前后两页的中点，背景沿用前一页（同 Mac `insertBoardPage`） */
