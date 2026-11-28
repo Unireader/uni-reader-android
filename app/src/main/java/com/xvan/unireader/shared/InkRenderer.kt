@@ -201,19 +201,49 @@ class InkRenderer(private val density: Float) {
     /** 画布坐标(dp) × zoom × density → 屏幕 px；线宽基准同步乘 zoom */
     private fun buildScratch(pen: Pen, pts: List<Pt3>, zoom: Float): Geom {
         val k = zoom * density
-        return build(pen, pts, zoom, zoom, { it.x * k }, { it.y * k }, k)
+        return build(pen, pts, zoom, zoom, k, k, NO_CLAMP_LO, NO_CLAMP_HI, NO_CLAMP_LO, NO_CLAMP_HI, k)
     }
 
     // ---------- 几何构建（页局部像素坐标 / 草稿纸的「画布坐标×zoom」像素坐标） ----------
 
     /** 页内笔迹的映射：归一化点 × 页显示尺寸（clamp 回 [0,1]），线宽不随缩放变（屏幕 px） */
     private fun buildPage(pen: Pen, pts: List<Pt3>, pw: Float, ph: Float, xm: Float): Geom =
-        build(
-            pen, pts, pw, ph,
-            { it.x.coerceIn(-xm, 1f + xm) * pw },
-            { it.y.coerceIn(0f, 1f) * ph },
-            density,
-        )
+        build(pen, pts, pw, ph, pw, ph, -xm, 1f + xm, 0f, 1f, density)
+
+    /**
+     * 点集一次换算成三串数（`../docs/PACKED-POINTS-PLAN.md` 批 2）：原始 x / y（铅笔抖动的种子要原始坐标）、
+     * 映射后的屏幕 x / y、压感。[PackedPts] 直接读底下那串数，普通列表逐点取一次；后面的循环全读数组，
+     * 不再每用一次点就临时建一个 [Pt3]、也不再经装箱的映射函数。
+     */
+    private class Pts(val n: Int) {
+        val rx = FloatArray(n); val ry = FloatArray(n)
+        val sx = FloatArray(n); val sy = FloatArray(n)
+        val p = FloatArray(n)
+    }
+
+    private fun mapped(
+        pts: List<Pt3>, kx: Float, ky: Float, xlo: Float, xhi: Float, ylo: Float, yhi: Float,
+    ): Pts {
+        val n = pts.size
+        val o = Pts(n)
+        if (pts is PackedPts) {
+            val d = pts.raw()
+            for (i in 0 until n) {
+                val k = i * 3
+                o.rx[i] = d[k]; o.ry[i] = d[k + 1]; o.p[i] = d[k + 2]
+            }
+        } else {
+            for (i in 0 until n) {
+                val q = pts[i]
+                o.rx[i] = q.x; o.ry[i] = q.y; o.p[i] = q.p
+            }
+        }
+        for (i in 0 until n) {
+            o.sx[i] = o.rx[i].coerceIn(xlo, xhi) * kx
+            o.sy[i] = o.ry[i].coerceIn(ylo, yhi) * ky
+        }
+        return o
+    }
 
     /**
      * 内容 → 几何。**坐标映射与线宽倍率由调用方给**（页内传「× 页宽」、草稿纸传「× zoom」），
@@ -221,42 +251,51 @@ class InkRenderer(private val density: Float) {
      *
      * @param keyW/keyH 这份几何的重建判据（页内 = 页宽/页高，草稿纸 = zoom）：[render] 画的时候
      *   与当前值不等说明缩放变过，捏合中按 [deferRebuild] 用 canvas 缩放近似顶一拍。
-     * @param px/py 点 → 几何坐标的映射。
+     * @param kx/ky、xlo..xhi / ylo..yhi 点 → 几何坐标的映射：先夹到范围里再乘倍率（页内 = 夹回页内再 × 页宽 / 页高，
+     *   草稿纸 = 不夹、× zoom × density）。
      * @param wScale 线宽倍率（页内 = density；草稿纸 = zoom × density，放大即变粗）。
      */
     private fun build(
         pen: Pen,
-        pts: List<Pt3>,
+        ptsIn: List<Pt3>,
         keyW: Float,
         keyH: Float,
-        px: (Pt3) -> Float,
-        py: (Pt3) -> Float,
+        kx: Float,
+        ky: Float,
+        xlo: Float,
+        xhi: Float,
+        ylo: Float,
+        yhi: Float,
         wScale: Float,
     ): Geom {
         val t = brushName(pen.brush)
         val path = Path()
+        val pts = mapped(ptsIn, kx, ky, xlo, xhi, ylo, yhi)
+        val sxs = pts.sx
+        val sys = pts.sy
+        val ps = pts.p
 
         // 🔴 `fountainTaper` 是 2026-09-07 补的（此前本端一行都没有，只有 Mac 有）：所以线宽
         // 除了压感还要吃**点在笔画中的位置**，`width` 因此多一个 index 参数。
-        val n = pts.size
+        val n = pts.n
         fun width(p: Float, i: Int) =
             PadConst.strokeWidthFor(t, p, pen.w) * PadConst.fountainTaper(t, i, n) * wScale
 
-        var lpx = px(pts[0])
-        var lpy = py(pts[0])
+        var lpx = sxs[0]
+        var lpy = sys[0]
 
         val mult = PadConst.opacityMultFor(t)
 
         // 单点 = 一个圆点（同 Mac 单点分支）
-        if (pts.size == 1) {
-            path.addCircle(lpx, lpy, width(pts[0].p, 0) / 2f, Path.Direction.CW)
+        if (n == 1) {
+            path.addCircle(lpx, lpy, width(ps[0], 0) / 2f, Path.Direction.CW)
             return Geom(keyW, keyH, listOf(Layer(path, mult)), 0f)
         }
 
         if (t == "marker") {
             path.moveTo(lpx, lpy)
-            for (i in 1 until pts.size) {
-                val x = px(pts[i]); val y = py(pts[i])
+            for (i in 1 until n) {
+                val x = sxs[i]; val y = sys[i]
                 path.quadTo(lpx, lpy, (lpx + x) / 2f, (lpy + y) / 2f)
                 lpx = x; lpy = y
             }
@@ -265,7 +304,7 @@ class InkRenderer(private val density: Float) {
             return Geom(keyW, keyH, listOf(Layer(path, mult)), (pen.w * wScale).coerceAtLeast(0.1f))
         }
 
-        if (t == "pencil") return Geom(keyW, keyH, pencilLayers(pen, pts, px, py, wScale), 0f)
+        if (t == "pencil") return Geom(keyW, keyH, pencilLayers(pen, pts, wScale), 0f)
 
         // 压感变宽的两种笔：逐段描边转轮廓攒进同一条 path，收尾一次 FILL（见类注释）。
         //
@@ -275,14 +314,14 @@ class InkRenderer(private val density: Float) {
         // ROUND 线帽天然在起点铺出半圆，两端就此对齐。
         var lmx = lpx
         var lmy = lpy
-        for (i in 1 until pts.size) {
-            val x = px(pts[i]); val y = py(pts[i])
+        for (i in 1 until n) {
+            val x = sxs[i]; val y = sys[i]
             val mx = (lpx + x) / 2f
             val my = (lpy + y) / 2f
             seg.reset()
             seg.moveTo(lmx, lmy)
             seg.quadTo(lpx, lpy, mx, my)
-            outliner.strokeWidth = width(pts[i].p, i)
+            outliner.strokeWidth = width(ps[i], i)
             outliner.getFillPath(seg, segFill)
             path.addPath(segFill)
             lmx = mx; lmy = my; lpx = x; lpy = y
@@ -292,7 +331,7 @@ class InkRenderer(private val density: Float) {
         seg.reset()
         seg.moveTo(lmx, lmy)
         seg.lineTo(lpx, lpy)
-        outliner.strokeWidth = width(pts.last().p, n - 1)
+        outliner.strokeWidth = width(ps[n - 1], n - 1)
         outliner.getFillPath(seg, segFill)
         path.addPath(segFill)
         return Geom(keyW, keyH, listOf(Layer(path, mult)), 0f)
@@ -319,14 +358,12 @@ class InkRenderer(private val density: Float) {
      */
     private fun pencilLayers(
         pen: Pen,
-        pts: List<Pt3>,
-        px: (Pt3) -> Float,
-        py: (Pt3) -> Float,
+        pts: Pts,
         wScale: Float,
     ): List<Layer> {
-        val n = pts.size
-        val sx = FloatArray(n) { px(pts[it]) }
-        val sy = FloatArray(n) { py(pts[it]) }
+        val n = pts.n
+        val sx = pts.sx
+        val sy = pts.sy
         // 累计弧长（屏幕坐标）——相位按它推进，见要点 ①
         val dist = FloatArray(n)
         for (i in 1 until n) {
@@ -341,7 +378,7 @@ class InkRenderer(private val density: Float) {
             var lastX = 0f
             var lastY = 0f
             for (i in 0 until n) {
-                val lw = PadConst.strokeWidthFor("pencil", pts[i].p, pen.w)
+                val lw = PadConst.strokeWidthFor("pencil", pts.p[i], pen.w)
                 // 垂线：用前后邻点估切线（同 Mac `InkRender.perp`）
                 val a = if (i > 0) i - 1 else 0
                 val b = if (i < n - 1) i + 1 else n - 1
@@ -350,7 +387,7 @@ class InkRenderer(private val density: Float) {
                 val len = maxOf(0.0001f, kotlin.math.sqrt(tx * tx + ty * ty))
                 val nx = -ty / len
                 val ny = tx / len
-                val rnd = PadConst.inkJitter(pts[i].x, pts[i].y + pass.phase)
+                val rnd = PadConst.inkJitter(pts.rx[i], pts.ry[i] + pass.phase)
                 val wobW = minOf(lw, PadConst.PENCIL_WOBBLE_REF_W)
                 val wob = (kotlin.math.sin(dist[i] * PadConst.PENCIL_WOBBLE_FREQ + pass.phase) * pass.amp +
                     rnd * pass.amp * 0.7f) * wobW * wScale
@@ -410,5 +447,8 @@ class InkRenderer(private val density: Float) {
 
     private companion object {
         const val MAX_CACHE = 3000
+        /** 草稿纸坐标不夹取：范围放到最大（coerceIn 在范围内原样返回，结果与不夹逐位相同） */
+        const val NO_CLAMP_LO = -Float.MAX_VALUE
+        const val NO_CLAMP_HI = Float.MAX_VALUE
     }
 }
