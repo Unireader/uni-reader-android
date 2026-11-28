@@ -158,10 +158,100 @@ class PenProximity {
      * 第一版两根都挡，用户写完字马上双指滚动滚不动。
      */
     fun inPalmZone(x: Float, y: Float, density: Float): Boolean {
-        if (!PalmSettings.palmZone || !hasPenPos || penAge() >= ZONE_MS) return false
-        if (y < penY - ZONE_UP * density) return false
-        return if (PalmSettings.leftHanded) x <= penX + ZONE_BACK * density
-               else x >= penX - ZONE_BACK * density
+        // 2026-11-28 起笔悬停中也算（原先悬停中靠「笔在附近 → 所有手指都不认」一刀切，见 [fingerVerdict]）
+        if (!PalmSettings.palmZone || !hasPenPos || (!hoveringNow() && penAge() >= ZONE_MS)) return false
+        if (y < penY - ZONE_UP * density || y > penY + ZONE_FAR_Y * density) return false
+        // 2026-11-28 加边界：原先笔尖书写手一侧下方整个半边屏都算，离笔尖 248dp 的手指也挡（用户报写完字拖不动）
+        return if (PalmSettings.isLeftHanded()) x <= penX + ZONE_BACK * density && x >= penX - ZONE_FAR_X * density
+               else x >= penX - ZONE_BACK * density && x <= penX + ZONE_FAR_X * density
+    }
+
+    private fun hoveringNow(): Boolean = hovering && penAge() < HOVER_STALE_MS
+
+    // ---------- 2026-11-28 重做（`../docs/PALM-REJECTION-PLAN.md` §4）：不再按时间一刀切，只挡书写手一侧 + 先跟手、判错再退回 ----------
+
+    /** 一根手指落下时认不认：返回挡下的原因，null = 认。每次都打一行（这个阶段一直记录，用户报问题时对日志） */
+    /**
+     * @param accepted 这次手势里已经认下的手指数（不含这一根）。「多处同时着屏」只数认下的 + 这一根：
+     *   被挡下、还搭在屏上的手掌不算，否则另一只手正常双指操作会被它凑成三根。
+     */
+    fun fingerVerdict(where: String, e: MotionEvent, idx: Int, pair: Boolean, accepted: Int, density: Float): Guard? {
+        val size = e.getSize(idx)
+        val fingers = accepted + 1
+        val x = e.getX(idx); val y = e.getY(idx)
+        val zone = inPalmZone(x, y, density)
+        val why = when {
+            size >= SIZE_PALM -> Guard.BIG_CONTACT
+            fingers >= CLUSTER_N -> Guard.CLUSTER
+            !pair && zone -> Guard.PALM_ZONE
+            else -> null
+        }
+        Log.i(
+            TAG,
+            "$where 落指 #${e.getPointerId(idx)} size=${"%.3f".format(size)} 认下的手指=$fingers（屏上 ${fingerCount(e)}）双指放行=$pair " +
+                "笔：${penState(density, x, y)} 在书写手区=$zone → " + (why?.log ?: "认"),
+        )
+        if (why == Guard.BIG_CONTACT || why == Guard.CLUSTER) vote(x, "落指 ${why.log}")
+        return why
+    }
+
+    /**
+     * 手指手势进行中（每个 MOVE 调）：认下的任一手指 size 涨过 [SIZE_PALM] → 判为误触（宿主结束手势、画面退回）。
+     * 「多处同时着屏」在落指时就判了（[fingerVerdict]），第三根认不下来，这里不用再数。
+     * 实测手掌侧面 65ms 内 size 就从 0.031 涨到 0.078，比系统的手掌取消（约 335ms）早得多。
+     */
+    fun gestureVerdict(where: String, e: MotionEvent, accepted: Set<Int>): Guard? {
+        // 只看这次手势认下的手指：被挡下、还搭在屏上的手掌面积本来就大，算进来会把另一只手的正常操作作废
+        var maxSize = 0f
+        var at = -1
+        for (i in 0 until e.pointerCount) {
+            if (e.getToolType(i) != MotionEvent.TOOL_TYPE_FINGER || e.getPointerId(i) !in accepted) continue
+            val sz = e.getSize(i)
+            if (sz > maxSize) { maxSize = sz; at = i }
+        }
+        val why = when {
+            maxSize >= SIZE_PALM -> Guard.BIG_CONTACT
+            else -> return null
+        }
+        Log.i(TAG, "$where 手势中判为误触：${why.log} 最大 size=${"%.3f".format(maxSize)}（认下的手指 ${accepted.size} 根）")
+        if (at >= 0) vote(e.getX(at), "手势中 ${why.log}")
+        return why
+    }
+
+    /**
+     * 手指手势进行中笔进了悬停范围：只有手指在书写手那一侧（[inPalmZone]）才当手掌作废。
+     * 原先只要笔一靠近就作废——另一只手正拖着页面、右手拿笔一靠近，页面就被拽回去。
+     */
+    fun hoverRejects(where: String, points: List<FloatArray>, density: Float): Boolean {
+        val hit = points.any { inPalmZone(it[0], it[1], density) }
+        if (hit) Log.i(TAG, "$where 手指手势中笔悬停靠近、手指在书写手区 → 判为误触")
+        return hit
+    }
+
+    /** 系统判为手掌（FLAG_CANCELED）时宿主调：记一票左右手 */
+    fun systemPalm(x: Float) = vote(x, "系统判为手掌")
+
+    private fun fingerCount(e: MotionEvent): Int {
+        var n = 0
+        for (i in 0 until e.pointerCount) if (e.getToolType(i) == MotionEvent.TOOL_TYPE_FINGER) n++
+        return n
+    }
+
+    private fun penState(density: Float, x: Float, y: Float): String {
+        if (!hasPenPos) return "没用过"
+        val dx = (x - penX) / density
+        val dy = (y - penY) / density
+        return (if (hoveringNow()) "悬停中" else "${penAge()}ms 前") +
+            " 相对笔尖(${"%.0f".format(dx)},${"%.0f".format(dy)})dp 书写手=${if (PalmSettings.isLeftHanded()) "左" else "右"}"
+    }
+
+    /**
+     * 自动判断左右手（§4.3）：被判成手掌的触点在笔尖哪一侧就投那一侧一票（笔 [VOTE_PEN_MS] 内用过才投）。
+     * 用户手动切过「左手书写」就按手动的，不再自动（[PalmSettings.handManual]）。
+     */
+    private fun vote(x: Float, why: String) {
+        if (!hasPenPos || (!hoveringNow() && penAge() > VOTE_PEN_MS)) return
+        PalmSettings.voteHand(left = x < penX, why = why)
     }
 
     /**
@@ -180,12 +270,20 @@ class PenProximity {
         const val REVERT_MS = 1000L        // 手指手势开始不到这么久就被判成误触：画面还原
         // ②③ 与小手恢复的时长 09-27 用户嫌「拿开笔到手指能用有点久」，从 1.5s / 3s / 1.5s 收到下面三个数
         const val WRITE_PAUSE_MS = 600L    // ②：笔最近这么久内用过，单指不滚动
-        const val ZONE_MS = 1200L          // ③：笔最近这么久内用过，书写手那一侧的单根手指不认
+        // ③：笔悬停中、或离开 / 抬起这么久内，书写手那一侧的单根手指不认。2026-11-28 由 1200 收到 300：
+        // 笔一拿开书写手就空出来了，用那只手的手指拖页面再正常不过（日志：474~1182ms 前用过笔的正常手指全被挡）
+        const val ZONE_MS = 300L
+        const val ZONE_FAR_X = 220f        // ③：dp，区域往书写手那一侧最远到这里
+        const val ZONE_FAR_Y = 320f        // ③：dp，区域往下最远到这里
         const val PAIR_MS = 150L           // ③：两根手指落下间隔不到这么久 = 主动双指操作，屏蔽区放行
         const val ZONE_BACK = 24f          // ③：dp，区域往笔尖另一侧多让出的余量
         const val ZONE_UP = 48f            // ③：dp，区域往笔尖上方多让出的余量
         const val SUSPECT_MS = 200L        // ①：短于这么久的单指划动算「短促」
         const val SUSPECT_TRAVEL = 24f     // ①：dp，短促又划不到这么远 → 不甩惯性
+        // 2026-11-28 实测（Pad 6，`getSize` = 芯片原始面积 / 255）：手指 0.024~0.043，手掌侧面 0.055~0.078，芯片判成手掌 1.004
+        const val SIZE_PALM = 0.05f
+        const val CLUSTER_N = 3            // 同时着屏的手指到这么多根 = 手掌（App 没有三指手势；手掌平按会被芯片拆成好几个小触点）
+        const val VOTE_PEN_MS = 3000L      // 左右手投票：笔这么久内用过才投
 
         /**
          * 这个指针是不是被系统判成手掌取消的：只认 `FLAG_CANCELED`（API 33 起，ACTION_CANCEL / POINTER_UP 都可能带）。
@@ -221,6 +319,7 @@ enum class Guard(val log: String, val msg: Int) {
     PEN_NEAR("笔在附近", R.string.guard_pen_near),
     PALM_ZONE("在书写手的位置", R.string.guard_palm_zone),
     BIG_CONTACT("接触面过大", R.string.guard_big_contact),
+    CLUSTER("多处同时着屏", R.string.guard_big_contact),
     WRITE_PAUSE("刚写过字，单指不滚动", R.string.guard_write_pause),
     TWO_FINGER("双指滚动模式，单指不滚动", R.string.guard_two_finger),
     REJECTED("判为误触", R.string.guard_rejected),
@@ -264,7 +363,7 @@ class FingerGate(private val v: View, private val near: PenProximity) {
         val b = blocked
         val cur = when {
             b != null && (held || SystemClock.uptimeMillis() < until) -> b
-            near.near() -> Guard.PEN_NEAR
+            // 「笔在附近」不再让小手变灰：2026-11-28 起笔靠近不再挡所有手指（只挡书写手那一侧，挡下时才灰）
             near.writePaused() -> Guard.WRITE_PAUSE
             else -> null
         }
@@ -318,30 +417,64 @@ object PalmSettings {
     private const val PREFS = "palm"
 
     var flingGuard = true    // ① 误触不甩惯性
-    var writePause = true    // ② 写字时暂停单指滚动
+    /**
+     * ② 写字时暂停单指滚动。2026-11-28 起**默认关**（一刀切：刚写完字另一只手也拖不动，用户嫌死板；
+     * 写字时的手掌芯片 + 系统已经拦得住，`../docs/PALM-REJECTION-PLAN.md` §2）。存新键 `writePause2`，老的开着的值不再沿用。
+     */
+    var writePause = false
     var palmZone = true      // ③ 按手的位置屏蔽
-    var leftHanded = false   // ③ 用：左手书写（区域镜像到笔尖左下方）
+    var leftHanded = false   // ③ 用：左手书写（区域镜像到笔尖左下方）；[handManual] 为假时由投票自动定
+    /** 用户手动切过「左手书写」：之后按手动的，不再自动 */
+    var handManual = false
+    private var leftVotes = 0
+    private var rightVotes = 0
+    private var appCtx: Context? = null
+
+    /** 书写手是不是左手：手动切过就按手动；否则看投票（左手票比右手多 [VOTE_MARGIN] 张才算左手） */
+    fun isLeftHanded(): Boolean = if (handManual) leftHanded else leftVotes >= rightVotes + VOTE_MARGIN
+
+    fun voteHand(left: Boolean, why: String) {
+        if (handManual) return
+        val before = isLeftHanded()
+        if (left) leftVotes++ else rightVotes++
+        // 只留最近的趋势：票多了整体减半，换手写也跟得上
+        if (leftVotes + rightVotes > 60) { leftVotes /= 2; rightVotes /= 2 }
+        val after = isLeftHanded()
+        Log.i(PenProximity.TAG, "左右手投票（$why）：投${if (left) "左" else "右"} → 左 $leftVotes / 右 $rightVotes，书写手=${if (after) "左" else "右"}" +
+            if (after != before) "（变了）" else "")
+        appCtx?.let { save(it) }
+    }
 
     fun load(ctx: Context) {
+        appCtx = ctx.applicationContext
         val p = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         flingGuard = p.getBoolean("flingGuard", true)
-        writePause = p.getBoolean("writePause", true)
+        writePause = p.getBoolean("writePause2", false)
         palmZone = p.getBoolean("palmZone", true)
         leftHanded = p.getBoolean("leftHanded", false)
+        handManual = p.getBoolean("handManual", false)
+        leftVotes = p.getInt("leftVotes", 0)
+        rightVotes = p.getInt("rightVotes", 0)
         Log.i(
             PenProximity.TAG,
-            "防误触设置：不甩惯性=$flingGuard 写字暂停单指=$writePause 手的位置屏蔽=$palmZone 左手=$leftHanded",
+            "防误触设置：不甩惯性=$flingGuard 写字暂停单指=$writePause 手的位置屏蔽=$palmZone " +
+                "书写手=${if (isLeftHanded()) "左" else "右"}（${if (handManual) "手动" else "自动：左 $leftVotes / 右 $rightVotes"}）",
         )
     }
 
     fun save(ctx: Context) {
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
             .putBoolean("flingGuard", flingGuard)
-            .putBoolean("writePause", writePause)
+            .putBoolean("writePause2", writePause)
             .putBoolean("palmZone", palmZone)
             .putBoolean("leftHanded", leftHanded)
+            .putBoolean("handManual", handManual)
+            .putInt("leftVotes", leftVotes)
+            .putInt("rightVotes", rightVotes)
             .apply()
     }
+
+    private const val VOTE_MARGIN = 3
 
     /** 顶栏登记四颗开关键（两模式同一份；默认收在 ⋯ 里，见 ToolLayout.MENU_KEYS）。改完即存，[onChange] 让宿主刷 HUD */
     fun icons(bar: TopBar, ctx: Context, onChange: () -> Unit) {
@@ -360,7 +493,8 @@ object PalmSettings {
             "leftHand", R.drawable.ic_left_hand, ctx.getString(R.string.tools_left_hand),
             toggle = true, available = { palmZone },
         ) {
-            flip { leftHanded = !leftHanded }
+            // 手动切过就不再自动判断（从当前生效的那只手切到另一只）
+            flip { leftHanded = !isLeftHanded(); handManual = true }
         }
     }
 
@@ -386,6 +520,6 @@ object PalmSettings {
         bar.setActive("flingGuard", flingGuard)
         bar.setActive("writePause", writePause)
         bar.setActive("palmZone", palmZone)
-        bar.setActive("leftHand", leftHanded)
+        bar.setActive("leftHand", isLeftHanded())
     }
 }

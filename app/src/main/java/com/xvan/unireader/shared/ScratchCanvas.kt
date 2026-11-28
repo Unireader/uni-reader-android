@@ -1123,6 +1123,12 @@ class ScratchCanvas @JvmOverloads constructor(
                         stylusMove(e, pi, -1)
                     }
                 } else {
+                    // 先跟手、判错再退回（PALM-REJECTION-PLAN §4.2）：接触面涨大 / 冒出一堆触点 → 这次手势作废、视口退回
+                    if (touches.isNotEmpty()) penNear.gestureVerdict("画布", e, touches.keys)?.let {
+                        rejectFingerGesture(it)
+                        fingerGate.update()
+                        return true
+                    }
                     for (i in 0 until e.pointerCount) {
                         touches[e.getPointerId(i)]?.let { it.x = e.getX(i); it.y = e.getY(i) }
                     }
@@ -1157,13 +1163,17 @@ class ScratchCanvas @JvmOverloads constructor(
                 val id = e.getPointerId(e.actionIndex)
                 if (id == zoneHeldId) zoneHeldId = -1
                 if (penActive && id == penId) { penNear.onPen(); stylusUp() }
-                else if (id in touches && PenProximity.canceled(e)) rejectFingerGesture(Guard.REJECTED)
+                else if (id in touches && PenProximity.canceled(e)) {
+                    penNear.systemPalm(e.getX(e.actionIndex))
+                    rejectFingerGesture(Guard.REJECTED)
+                }
                 else endTouch(id)
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                 zoneHeldId = -1
                 if (penActive) penNear.onPen()
                 else if (touches.isNotEmpty() && PenProximity.canceled(e)) {
+                    penNear.systemPalm(e.getX(e.actionIndex))
                     rejectFingerGesture(Guard.REJECTED)
                     endPull()
                     fingerGate.release()   // 先判误触（show）再收尾，顺序反了会一直灰着（同页内）
@@ -1211,13 +1221,8 @@ class ScratchCanvas @JvmOverloads constructor(
         val now = android.os.SystemClock.uptimeMillis()
         val pair = now - lastFingerDownT < PenProximity.PAIR_MS && (touches.isNotEmpty() || zoneHeldId >= 0)
         lastFingerDownT = now
-        val why = when {
-            penNear.near() -> Guard.PEN_NEAR
-            e.getTouchMajor(idx) > palmPx -> Guard.BIG_CONTACT
-            !pair && penNear.inPalmZone(e.getX(idx), e.getY(idx), density) -> Guard.PALM_ZONE
-            else -> null
-        }
-        PenProximity.logFinger("画布", e, idx, density, why?.log)
+        // 2026-11-28 重做：不再「笔在附近 → 所有手指都不认」，只挡接触面大 / 多处同时着屏 / 书写手那一侧（见 PenProximity.fingerVerdict）
+        val why = penNear.fingerVerdict("画布", e, idx, pair, touches.size, density)
         if (why == Guard.PALM_ZONE) zoneHeldId = e.getPointerId(idx)
         why?.let { fingerGate.show(it) }   // 顶栏小手变灰，直到手全部离屏（同页内）
         return why == null
@@ -2014,7 +2019,10 @@ class ScratchCanvas @JvmOverloads constructor(
     override fun onGenericMotionEvent(e: MotionEvent): Boolean {
         penNear.onHover(e)
         // 手指手势进行中笔进了悬停范围：那几根"手指"多半是手侧面（同页内）
-        if (e.actionMasked != MotionEvent.ACTION_HOVER_EXIT && touches.isNotEmpty() && penNear.near()) {
+        // 2026-11-28 起只在手指位于书写手那一侧时才作废（另一只手拖着、笔靠近不再把视口拽回去）
+        if (e.actionMasked != MotionEvent.ACTION_HOVER_EXIT && touches.isNotEmpty() &&
+            penNear.hoverRejects("画布", touches.values.map { floatArrayOf(it.x, it.y) }, density)
+        ) {
             rejectFingerGesture(Guard.PEN_NEAR)
         }
         fingerGate.update()

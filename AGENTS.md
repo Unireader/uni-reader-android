@@ -518,6 +518,14 @@ python3 tools/icons/gen.py --sheet   # 顺带出 tools/icons/sheet.png 对照大
   两指落下间隔 <150ms 当主动双指放行，先被挡的那根补回来）。计时起点是笔**离开悬停范围**，不是笔尖离屏；
   09-27 用户嫌久，由 1.5s / 3s（小手恢复 1.5s）收到 0.6s / 1.2s（小手恢复 0.5s）。
   · 「系统判为手掌」只认 `FLAG_CANCELED`，光是 ACTION_CANCEL 不算（上层抢手势 / 系统手势也发，当手掌会把正常双指拖动还原掉）。
+  · 🔴 **2026-11-28 重做（`../docs/PALM-REJECTION-PLAN.md`，用户嫌「死板」）**：Pad 6 的触摸屏芯片 + 小米系统（`MiuiEventBlockerManager`）已经拦住写字时的手掌，
+  App 只补漏，判断全在 `PenProximity.fingerVerdict` / `gestureVerdict` / `hoverRejects`：去掉「笔在附近 → 所有手指不认」；② 写字暂停单指改为默认关（新键 `writePause2`）；
+  落指时挡 `getSize ≥ 0.05`（`SIZE_PALM`，实测手指 ≤0.043、手掌侧面 ≥0.055）/ 认下第三根手指（`CLUSTER_N`）/ 书写手那一侧（③，笔悬停中也算）；
+  手势中认下的手指 size 涨过阈值 → 作废并退回画面（先跟手、判错再退回，**不加起手判定**）；笔悬停靠近时只作废书写手那一侧的手势。
+  `getTouchMajor`、`getPressure` 在这台平板上不能用（换算后 0~1dp / 固定标签值）。书写手自动投票（`PalmSettings.voteHand`），手动切过「左手书写」就按手动。
+  每次判定都打 `UniReader/Palm`（落指 / 手势中判为误触 / 左右手投票）。书写手区只在笔悬停中或离开 300ms 内生效，区域 220×320dp 有边界。
+  🔴 **笔离开悬停范围后约 460ms 内手指没反应是触摸屏芯片扣的**（`getevent` 实测五次 452~465ms，芯片报出后 App 20ms 就收到），App 改不了；
+  驱动节点 `/sys/class/touch/touch_dev/pen_connect_strategy`（=1）可能相关，用户定不去改。
   · 手指此刻能不能用 = 顶栏「小手」键 `fingerState`（默认在右侧「状态」组）：能用正常、不能用变灰，点一下 Toast 说原因。
   每块画布一个 `FingerGate`（被挡下 / 判为误触 / 笔在附近 / 刚写过字），汇总到 `FingerState`（任一块不能用即灰）。
   第一版是画布左下角一行字，被笔编辑器挡住，用户要求改成图标——**别再往画布角上画提示**。

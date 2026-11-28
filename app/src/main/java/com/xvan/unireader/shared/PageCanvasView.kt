@@ -2611,6 +2611,12 @@ open class PageCanvasView @JvmOverloads constructor(
                         penMove(e, pi, -1)
                     }
                 } else {
+                    // 先跟手、判错再退回（PALM-REJECTION-PLAN §4.2）：接触面涨大 / 冒出一堆触点 → 这次手势作废、画面退回
+                    if (touches.isNotEmpty()) penNear.gestureVerdict("页面", e, touches.keys)?.let {
+                        rejectFingerGesture(it)
+                        fingerGate.update()
+                        return true
+                    }
                     for (i in 0 until e.pointerCount) {
                         touches[e.getPointerId(i)]?.let { it.x = e.getX(i); it.y = e.getY(i) }
                     }
@@ -2626,7 +2632,10 @@ open class PageCanvasView @JvmOverloads constructor(
                 val id = e.getPointerId(e.actionIndex)
                 if (id == zoneHeldId) zoneHeldId = -1
                 if (activePen && id == penId) { penNear.onPen(); penUp(e) }
-                else if (id in touches && PenProximity.canceled(e)) rejectFingerGesture(Guard.REJECTED)
+                else if (id in touches && PenProximity.canceled(e)) {
+                    penNear.systemPalm(e.getX(e.actionIndex))
+                    rejectFingerGesture(Guard.REJECTED)
+                }
                 else endTouch(id)
             }
 
@@ -2636,6 +2645,7 @@ open class PageCanvasView @JvmOverloads constructor(
                     if (e.actionMasked == MotionEvent.ACTION_UP) penUp(e) else endPen()
                     touches.clear(); touchOrder.clear(); pinch = null; panId = -1; panStarted = false
                 } else if (touches.isNotEmpty() && PenProximity.canceled(e)) {
+                    penNear.systemPalm(e.getX(e.actionIndex))
                     rejectFingerGesture(Guard.REJECTED)
                 } else {
                     val wasPanning = panStarted
@@ -2696,13 +2706,8 @@ open class PageCanvasView @JvmOverloads constructor(
         val now = SystemClock.uptimeMillis()
         val pair = now - lastFingerDownT < PenProximity.PAIR_MS && (touches.isNotEmpty() || zoneHeldId >= 0)
         lastFingerDownT = now
-        val why = when {
-            penNear.near() -> Guard.PEN_NEAR
-            e.getTouchMajor(idx) > palmPx -> Guard.BIG_CONTACT
-            !pair && penNear.inPalmZone(e.getX(idx), e.getY(idx), density) -> Guard.PALM_ZONE
-            else -> null
-        }
-        PenProximity.logFinger("页面", e, idx, density, why?.log)
+        // 2026-11-28 重做：不再「笔在附近 → 所有手指都不认」，只挡接触面大 / 多处同时着屏 / 书写手那一侧（见 PenProximity.fingerVerdict）
+        val why = penNear.fingerVerdict("页面", e, idx, pair, touches.size, density)
         if (why == Guard.PALM_ZONE) zoneHeldId = e.getPointerId(idx)
         why?.let { fingerGate.show(it) }   // 顶栏小手变灰，直到手全部离屏
         return why == null
@@ -3228,7 +3233,10 @@ open class PageCanvasView @JvmOverloads constructor(
         logStylus(e, "generic")
         penNear.onHover(e)
         // 手指手势进行中笔进了悬停范围：那几根"手指"多半是手侧面（防误触，见 PenProximity）
-        if (e.actionMasked != MotionEvent.ACTION_HOVER_EXIT && touches.isNotEmpty() && penNear.near()) {
+        // 2026-11-28 起只在手指位于书写手那一侧时才作废（另一只手拖着、笔靠近不再把画面拽回去）
+        if (e.actionMasked != MotionEvent.ACTION_HOVER_EXIT && touches.isNotEmpty() &&
+            penNear.hoverRejects("页面", touches.values.map { floatArrayOf(it.x, it.y) }, density)
+        ) {
             rejectFingerGesture(Guard.PEN_NEAR)
         }
         fingerGate.update()
