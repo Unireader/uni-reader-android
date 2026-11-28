@@ -717,7 +717,7 @@ object ServerSync {
         }
     }
 
-    private class Applied(val before: Long, val after: Long, val conflicts: Int, val skipped: Int, val images: Boolean, val books: Boolean)
+    private class Applied(val before: Long, val after: Long, val conflicts: Int, val skipped: Int, val images: Boolean, val books: Boolean, val changed: List<SyncWire.PulledRow>)
 
     /**
      * 拉别的设备的改动：网络线程取行（攒齐所有页）→ **库队列**上应用（和用户自己的写入排在一条队里，内存快照不会对不上）→
@@ -744,7 +744,7 @@ object ServerSync {
                         if (newImages) runCatching { ServerSyncIO.downloadMissingImages(db, s.dir, client, ep.wid) }
                         val after = totalChanges(db)
                         if (s.seenTc == before) s.seenTc = after      // 同步自己写的，不算「本机改动」
-                        Applied(before, after, rep.conflicts, rep.skipped, newImages, rows.any { it.table == "variant" && !it.deleted })
+                        Applied(before, after, rep.conflicts, rep.skipped, newImages, rows.any { it.table == "variant" && !it.deleted }, rep.changedRows(rows))
                     }
                 }
                 // 网页文件（`../docs/WEB-DOC-PLAN.md §4`）：在网络线程上补，别占着库队列（课件里可能有视频）
@@ -754,11 +754,12 @@ object ServerSync {
                         .onFailure { Log.w(TAG, "补网页文件没补完（下次同步再补）", it) }
                 }
                 if (a != null) {
-                    if (rows.isNotEmpty()) Log.i(TAG, "${s.dir.name}：开着时拉到 ${rows.size} 行（冲突 ${a.conflicts} 跳过 ${a.skipped}）${rows.map { it.table }.toSet().sorted()}")
+                    if (rows.isNotEmpty()) Log.i(TAG, "${s.dir.name}：开着时拉到 ${rows.size} 行，真改了本机 ${a.changed.size} 行（冲突 ${a.conflicts} 跳过 ${a.skipped}）${rows.map { it.table }.toSet().sorted()}")
                     main.post {
                         if (sessions[k] !== s) return@post
                         if (s.cleanAt == a.before) s.cleanAt = a.after
-                        if (rows.isNotEmpty()) s.onRemote(rows)
+                        // 只把真改了本机的行交给界面：自己推上去又拉回来的不重读（画板整篇重读要几百毫秒）
+                        if (a.changed.isNotEmpty()) s.onRemote(a.changed)
                         setStatus(k, Status.Synced(System.currentTimeMillis()))
                     }
                     if (a.books) Thread({ prefetch(s.ctx, s.dir, ep) }, "unireader-prefetch").start()

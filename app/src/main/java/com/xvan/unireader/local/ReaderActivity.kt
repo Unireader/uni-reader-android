@@ -660,7 +660,9 @@ class ReaderActivity : Activity() {
             PageCanvasView.TAG,
             "侧键 keyCode=${event.keyCode}(${KeyEvent.keyCodeToString(event.keyCode)}) " +
                 "action=${event.action}(0=DOWN 1=UP) repeat=${event.repeatCount} " +
-                "书写中=${cur()?.isPenDown() == true} 生效=$fresh",
+                "书写中=${cur()?.isPenDown() == true} 生效=$fresh " +
+                // 系统记下按键的时刻 → App 主线程拿到：大 = 主线程当时被占着（或按键本身送得晚），用来分清是不是硬件延迟
+                "送达 ${android.os.SystemClock.uptimeMillis() - event.eventTime}ms",
         )
         if (!fresh) return true
         lastHandledKeyDown = event.downTime

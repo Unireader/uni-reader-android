@@ -186,6 +186,9 @@ python3 tools/icons/gen.py --sheet   # 顺带出 tools/icons/sheet.png 对照大
   （`DIRECT_MAX_PTS`），多了宁可先空着等块。🔴 `ScratchCanvas.strokes` 的每一处增删都要经 `strokesChanged(removed, added)`，
   漏一处那一处改了就看不见。草稿纸几何与缩放成正比，`InkRenderer.drawScratchStroke` 缩放后**不重建**、按比例缩放已有轮廓
   （放大超过 1.5 倍才重建）。计时打点 logcat `UniReader/Tiles`；画板卡顿看 `UniReader/BoardPerf`（逐帧计时按手势汇总一行 + 整表替换 / 收笔 / 落笔写库 / 加页耗时，2026-11-27）。
+  🔴 **别拿 `Stroke` 整体做哈希 / 比较**（data class，哈希要算完全部点）：`setStrokes` 原先两份 HashSet 比增删，8800 条 56 万点在 Pad 6 上主线程 420~530ms；
+  现按 id 比（`diffById`，同 id 只比笔 / 点数 / 首中尾三点）。收笔时的「末尾页有没有内容」也只扫表尾新加的几条（`ScratchCanvas.strokesEpoch`）。
+  服务器工作区：拉取只把**真改了本机库**的行交给界面（`PullReport.changed`），本机自己推上去又拉回来的行不再触发画板整篇重读（2026-11-28）。
   当时实测 38 页 6533 条笔迹（41.7 万点）滚动平均 0.9ms/帧、打开约 1 秒（解析占 0.6 秒）→ 暂不做按页动态加载；以后打开变慢先优化解析。
 - **笔迹点集二进制（schema v18，2026-09-26，`../docs/BINARY-INK-PLAN.md`）**：`note` / `board_item` 多两列 `points`（`InkPointsBlob`，
   u8 版本 + f32 x/y/z 小端，跨端向量 `../spike/ink-blob-vectors.txt`）+ `points_at`（= 写时的 `updated_at`，不相等 = 旧版改过、读 JSON）。

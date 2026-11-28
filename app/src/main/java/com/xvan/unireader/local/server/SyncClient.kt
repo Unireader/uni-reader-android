@@ -294,7 +294,16 @@ object SyncClient {
         val conflicts: Int = 0,
         /** 父行不在、没写成的行（基线没动，下一轮再说） */
         val skipped: Int = 0,
-    )
+        /**
+         * 真的改了本机库的行（表名 to 行 id）。本机自己推上去、又随拉取回来的行（三方判定两边一致）不在里面——
+         * 界面只按这些重读，否则每推一次画板就整篇重读一遍（2026-11-28 用户报写字一顿一顿）
+         */
+        val changed: Set<Pair<String, String>> = emptySet(),
+    ) {
+        /** [rows] 里真改了本机库的那几行 */
+        fun changedRows(rows: List<SyncWire.PulledRow>): List<SyncWire.PulledRow> =
+            rows.filter { (it.table to it.rowId) in changed }
+    }
 
     /**
      * 应用拉下来的行。🔴 一次拉取的**全部页攒齐了再调**：父行和子行可能分在不同页（父行后来又改过，
@@ -330,6 +339,8 @@ object SyncClient {
         val localWins = plan.changesTo(MirrorDiff.Side.SOURCE).map { Key(it.table, it.rowId) }.toSet()
 
         var skipped = 0
+        val changed = HashSet<Pair<String, String>>()
+        for (c in plan.changesTo(MirrorDiff.Side.MIRROR)) changed.add(c.table to c.rowId)
         db.transaction {
             val applied = MirrorApply.Result()
             MirrorApply.write(db, plan.changesTo(MirrorDiff.Side.MIRROR), applied, MirrorDiff.Side.MIRROR)
@@ -353,15 +364,17 @@ object SyncClient {
                     val local = SyncRows.fetch(db, k.table, k.rowId)?.get("updated_at") as? String
                     if (local == null || server > local) {
                         SyncRows.writeChannelRow(db, k.table, row, SyncRows.WriteMode.REPLACE)
+                        changed.add(k.table to k.rowId)
                     }
                     setBase(db, k, server)   // 本机更新的话基线 ≠ 本机，下一轮推上去
                 } else {
                     SyncRows.writeChannelRow(db, k.table, row, SyncRows.WriteMode.IGNORE_IF_PRESENT)
+                    changed.add(k.table to k.rowId)   // 写没写进去不知道：宁可多重读一次
                     setBase(db, k, "")
                 }
             }
         }
-        return PullReport(plan.conflicts.size, skipped)
+        return PullReport(plan.conflicts.size, skipped, changed)
     }
 
     // ---------- 一轮 ----------

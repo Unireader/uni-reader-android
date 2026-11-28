@@ -155,9 +155,36 @@ class ScratchCanvas @JvmOverloads constructor(
     /** [strokes] 已经改好：通知块缓存 + 作废包围盒 / minimap 骨架 */
     private fun strokesChanged(removed: List<Stroke>, added: List<Stroke>) {
         tiles.changed(removed, added)
-        strokeBoundsOk = false
+        if (removed.isEmpty() && strokeBoundsOk) {
+            // 只加不删（收笔 / 追加）：包围盒并上新的几条就行，别让下一次平移把全集逐点扫一遍
+            val cur = strokeBoundsCache
+            val add = ScratchGeom.contentBounds(added)
+            strokeBoundsCache = when {
+                add == null -> cur
+                cur == null -> add
+                else -> {
+                    val x0 = min(cur[0], add[0]); val y0 = min(cur[1], add[1])
+                    val x1 = max(cur[0] + cur[2], add[0] + add[2]); val y1 = max(cur[1] + cur[3], add[1] + add[3])
+                    floatArrayOf(x0, y0, x1 - x0, y1 - y0)
+                }
+            }
+        } else {
+            strokeBoundsOk = false
+        }
+        // 纯追加 = 没删、新加的几条正好是表尾（框选放回是插回原位，不算）
+        val n = strokes.size
+        val appendOnly = removed.isEmpty() && added.size <= n &&
+            added.indices.all { strokes[n - added.size + it] === added[it] }
+        if (!appendOnly) strokesEpoch++
         miniSkelOk = false
     }
+
+    /**
+     * [strokes] 每有一次**不是纯追加**的改动（删 / 换 / 插到中间）就 +1；纯追加 = 新的几条接在表尾、已有的条不动。
+     * 宿主据此做增量缓存（`BoardController.tailHasContent` 只扫新加的几条）
+     */
+    var strokesEpoch = 0L
+        private set
 
     // 笔迹全集的包围盒（软边界每次平移都要，逐点扫一遍全集太贵）
     private var strokeBoundsCache: FloatArray? = null
@@ -557,9 +584,15 @@ class ScratchCanvas @JvmOverloads constructor(
         // 与现有的比出增删（按内容：模式2 每次回推都是新解码的对象）。整篇没变 = 块一张都不用重画
         val removed: List<Stroke>
         val added: List<Stroke>
+        val tPrep = System.nanoTime()
+        val byId = diffById(strokes, next)
+        val tById = System.nanoTime()
         if (strokes.isEmpty() || next.isEmpty()) {
             removed = ArrayList(strokes)
             added = next
+        } else if (byId != null) {
+            removed = byId.first
+            added = byId.second
         } else {
             val before = HashSet<Stroke>(strokes)
             val after = HashSet<Stroke>(next)
@@ -582,10 +615,65 @@ class ScratchCanvas @JvmOverloads constructor(
         if (next.size >= 50 || tEnd - tS > 4_000_000L) {
             android.util.Log.i(
                 "UniReader/BoardPerf",
-                "整表替换 ${next.size} 条（删 ${removed.size} 加 ${added.size}）：比对 ${"%.1f".format((tDiff - tS) / 1e6)}ms，" +
-                    "换表 + 通知块 ${"%.1f".format((tEnd - tDiff) / 1e6)}ms（主线程）",
+                "整表替换 ${next.size} 条（删 ${removed.size} 加 ${added.size}${if (byId == null) "，按内容比" else ""}）：比对 ${"%.1f".format((tDiff - tS) / 1e6)}ms，" +
+                    "换表 + 通知块 ${"%.1f".format((tEnd - tDiff) / 1e6)}ms（主线程；其中准备 ${"%.1f".format((tPrep - tS) / 1e6)} · 按 id 比 ${"%.1f".format((tById - tPrep) / 1e6)}）",
             )
         }
+    }
+
+    /**
+     * 按 id 比增删（模式1 每次库回读都是新对象）。原先按 data class 整体哈希比：每条笔迹的哈希要把全部点算一遍、
+     * 两份表各建一个 HashSet 再各查一遍，8800 条 56 万点在 Pad 6 上 420~530ms、全在主线程（2026-11-28 实测，
+     * 写字一顿一顿就是它）。同 id 的两条只比笔、图层、点数和首 / 中 / 尾三个点（框选挪动 / 缩放 / 改粗细 / 擦短都会落在这几样上）。
+     * 空 id（模式2 的旧消息）或重复 id（擦除切出的几段沿用原 id，落库前画布上就有好几条同 id）的那几条
+     * 单独按内容比（条数少）；全都是这种才返回 null 走老路。
+     */
+    private fun diffById(old: List<Stroke>, next: List<Stroke>): Pair<List<Stroke>, List<Stroke>>? {
+        val count = HashMap<String, Int>((old.size + next.size) * 2)
+        for (st in old) count[st.id] = (count[st.id] ?: 0) + 1
+        val nextCount = HashMap<String, Int>(next.size * 2)
+        for (st in next) nextCount[st.id] = (nextCount[st.id] ?: 0) + 1
+        fun unique(id: String) = id.isNotEmpty() && (count[id] ?: 0) <= 1 && (nextCount[id] ?: 0) <= 1
+        val oldById = HashMap<String, Stroke>(old.size * 2)
+        val oldOther = ArrayList<Stroke>()
+        for (st in old) if (unique(st.id)) oldById[st.id] = st else oldOther.add(st)
+        val nextById = HashMap<String, Stroke>(next.size * 2)
+        val nextOther = ArrayList<Stroke>()
+        for (st in next) if (unique(st.id)) nextById[st.id] = st else nextOther.add(st)
+        if (oldById.isEmpty() && nextById.isEmpty()) return null
+        val removed = ArrayList<Stroke>()
+        for (st in old) {
+            if (!unique(st.id)) continue
+            val n = nextById[st.id]
+            if (n == null || !sameStroke(st, n)) removed.add(st)
+        }
+        val added = ArrayList<Stroke>()
+        for (st in next) {
+            if (!unique(st.id)) continue
+            val o = oldById[st.id]
+            if (o == null || !sameStroke(o, st)) added.add(st)
+        }
+        // 剩下的少数几条按内容比
+        if (oldOther.isNotEmpty() || nextOther.isNotEmpty()) {
+            val before = HashSet<Stroke>(oldOther)
+            val after = HashSet<Stroke>(nextOther)
+            for (st in oldOther) if (st !in after) removed.add(st)
+            for (st in nextOther) if (st !in before) added.add(st)
+        }
+        return removed to added
+    }
+
+    private fun sameStroke(a: Stroke, b: Stroke): Boolean {
+        if (a === b) return true
+        if (a.pen != b.pen || a.page != b.page || a.layerId != b.layerId || a.padId != b.padId) return false
+        val pa = a.pts
+        val pb = b.pts
+        val n = pa.size
+        if (n != pb.size) return false
+        if (n == 0) return true
+        // 首 / 中 / 尾三个点：框选挪动、缩放会改到首尾，擦短会改点数；逐点抽样 32 个在 Pad 6 的 Debug 包上
+        // 9000 条要 200ms 级（2026-11-28 实测「按 id 比 235.9ms」）
+        return pa[0] == pb[0] && pa[n / 2] == pb[n / 2] && pa[n - 1] == pb[n - 1]
     }
 
     /**
@@ -665,6 +753,7 @@ class ScratchCanvas @JvmOverloads constructor(
         clearLasso()
         strokes.clear()
         tiles.reset()
+        strokesEpoch++
         strokeBoundsOk = false
         miniSkelOk = false
         clearLive()
@@ -936,6 +1025,49 @@ class ScratchCanvas @JvmOverloads constructor(
     private var ringY = 0f
 
     override fun onTouchEvent(e: MotionEvent): Boolean {
+        val r = onTouchEventInner(e)
+        if (livePen != null) {
+            // 笔迹延迟打点：系统记下这次移动的时刻（e.eventTime）→ App 拿到 → 画出来
+            val now = android.os.SystemClock.uptimeMillis()
+            val lag = now - e.eventTime
+            if (lag > latDispatchMax) latDispatchMax = lag
+            latInputAt = e.eventTime
+            latEvents++
+        }
+        return r
+    }
+
+    // ---- 笔迹延迟打点（logcat UniReader/BoardPerf「笔迹延迟」，每笔一行；2026-11-28 用户报写字时不时有延迟） ----
+    private var latInputAt = 0L          // 最近一次笔移动的系统时刻（还没画出来）
+    private var latEvents = 0
+    private var latDispatchMax = 0L
+    private var latDrawSum = 0L
+    private var latDrawMax = 0L
+    private var latDraws = 0
+    private var latStrokeAt = 0L
+
+    private fun latDrawn() {
+        val t = latInputAt
+        if (t == 0L) return
+        val lag = android.os.SystemClock.uptimeMillis() - t
+        latDrawSum += lag
+        if (lag > latDrawMax) latDrawMax = lag
+        latDraws++
+        latInputAt = 0L
+    }
+
+    private fun latFlush() {
+        if (latDraws > 0 || latEvents > 0) {
+            android.util.Log.i(
+                "UniReader/BoardPerf",
+                "笔迹延迟：本笔 ${android.os.SystemClock.uptimeMillis() - latStrokeAt}ms，触摸事件 $latEvents 个（送达最长 ${latDispatchMax}ms），" +
+                    "画出 $latDraws 帧：从笔动到画出平均 ${if (latDraws > 0) latDrawSum / latDraws else 0}ms 最长 ${latDrawMax}ms",
+            )
+        }
+        latInputAt = 0L; latEvents = 0; latDispatchMax = 0L; latDrawSum = 0L; latDrawMax = 0L; latDraws = 0
+    }
+
+    private fun onTouchEventInner(e: MotionEvent): Boolean {
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 cancelMomentum()   // 手 / 笔一落下就接住正在滑的纸
@@ -1258,6 +1390,7 @@ class ScratchCanvas @JvmOverloads constructor(
                 livePen = pen
                 liveLine = t.rulerOn   // 尺子按落笔那一刻锁进这一笔（同 PageCanvasView）
                 livePts.clear()
+                latFlush(); latStrokeAt = android.os.SystemClock.uptimeMillis()
                 livePts.add(Pt3(c[0], c[1], e.getPressure(idx)))
                 linePress = livePts[0].p   // 尺子笔的峰值压感起点，见 stylusMove 的尺子分支
                 onStrokeBegin?.invoke(pen, livePts[0], liveLine)
@@ -1327,6 +1460,7 @@ class ScratchCanvas @JvmOverloads constructor(
                 if (pen != null && livePts.isNotEmpty()) {
                     onStrokeEnd?.invoke(pen, ArrayList(livePts))
                 }
+                latFlush()
                 clearLive()
             }
             2 -> onEraseFinish?.invoke(ArrayList(strokes))
@@ -1961,7 +2095,7 @@ class ScratchCanvas @JvmOverloads constructor(
         tiles.draw(canvas, ox, oy, z, width, height, pinching, drawDirect)
         val tD = System.nanoTime()
         drawLassoDrag(canvas)   // 框选拖动中：被拿出来的那几条画在变换后的位置
-        livePen?.let { ink.drawScratchLive(canvas, it, livePts, ox, oy, z) }
+        livePen?.let { ink.drawScratchLive(canvas, it, livePts, ox, oy, z); latDrawn() }
         drawLassoOverlay(canvas)
         // 空白纸的引导（有笔迹后自动消失；同 Mac 的 emptyHint）
         if (!hasContent()) drawEmptyHint(canvas)

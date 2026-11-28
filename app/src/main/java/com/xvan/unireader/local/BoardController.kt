@@ -745,8 +745,11 @@ class BoardController(
     // ---------- 提前加页：看到末尾几页、且末尾已经写过东西，就先在后面补几页，不用拖到底再上拉 ----------
 
     private var autoAppending = false
-    private var tailProbeKey = 0L
-    private var tailProbeHit = false
+    private var tailProbeN = -1
+    private var tailProbeEpoch = -1L
+    private var tailProbeY0 = Float.NaN
+    private var tailProbeSize = 0
+    private var tailProbeStrokeHit = false
 
     private fun maybeAutoAppend() {
         if (autoAppending || !pageSet.paged || !canvas.paged) return
@@ -759,16 +762,30 @@ class BoardController(
         appendPages(AUTO_BATCH) { autoAppending = false }
     }
 
-    /** 末尾 [AUTO_AHEAD] 页上有没有笔迹 / 图片（按页数 + 笔迹表缓存，滚动时每帧调也只扫一次） */
+    /**
+     * 末尾 [AUTO_AHEAD] 页上有没有笔迹 / 图片。每次收笔都调：原先条数一变就整表逐点重扫（8800 条 56 万点，
+     * 每笔 15~18ms，2026-11-28 实测），现在页数和画布的 [ScratchCanvas.strokesEpoch] 没变时只扫新接在表尾的几条
+     */
     private fun tailHasContent(n: Int): Boolean {
         val list = canvas.strokeList()
-        val key = (n.toLong() shl 40) xor (System.identityHashCode(list).toLong() shl 20) xor list.size.toLong()
-        if (key == tailProbeKey) return tailProbeHit
         val y0 = BoardPaging.Layout(pageSet.layout.width, pageSet.layout.height, n).originY(max(0, n - AUTO_AHEAD))
-        tailProbeHit = list.any { st -> st.pts.any { it.y >= y0 } } ||
-            canvas.picList().any { it.y + it.h >= y0 }
-        tailProbeKey = key
-        return tailProbeHit
+        val epoch = canvas.strokesEpoch
+        val from = if (n == tailProbeN && epoch == tailProbeEpoch && y0 == tailProbeY0 && list.size >= tailProbeSize) {
+            if (tailProbeStrokeHit) return true   // 只加不删：有过就一直有
+            tailProbeSize
+        } else 0
+        var hit = false
+        for (i in from until list.size) {
+            val pts = list[i].pts
+            for (j in pts.indices) if (pts[j].y >= y0) { hit = true; break }
+            if (hit) break
+        }
+        tailProbeN = n
+        tailProbeEpoch = epoch
+        tailProbeY0 = y0
+        tailProbeSize = list.size
+        tailProbeStrokeHit = hit
+        return hit || canvas.picList().any { it.y + it.h >= y0 }
     }
 
     /** 在 [anchorId] 那页的前 / 后插一页：sort_key 取前后两页的中点，背景沿用前一页（同 Mac `insertBoardPage`） */
