@@ -1,5 +1,6 @@
 package com.xvan.unireader.local.store
 
+import com.xvan.unireader.shared.PackedPts
 import com.xvan.unireader.shared.Pt3
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -18,7 +19,11 @@ object InkPointsBlob {
     fun encode(pts: List<Pt3>): ByteArray {
         val b = ByteBuffer.allocate(1 + pts.size * 12).order(ByteOrder.LITTLE_ENDIAN)
         b.put(VERSION)
-        for (p in pts) { b.putFloat(p.x); b.putFloat(p.y); b.putFloat(p.p) }
+        if (pts is PackedPts) {
+            for (f in pts.raw()) b.putFloat(f)
+        } else {
+            for (p in pts) { b.putFloat(p.x); b.putFloat(p.y); b.putFloat(p.p) }
+        }
         return b.array()
     }
 
@@ -27,8 +32,21 @@ object InkPointsBlob {
         if (d == null || d.isEmpty() || (d.size - 1) % 12 != 0 || d[0] != VERSION) return null
         val n = (d.size - 1) / 12
         val b = ByteBuffer.wrap(d, 1, d.size - 1).order(ByteOrder.LITTLE_ENDIAN)
-        val out = ArrayList<Pt3>(n)
-        repeat(n) { out.add(Pt3(b.float, b.float, b.float)) }
-        return out
+        // 整块解成一串 float（不再逐点建 Pt3 对象，`../docs/PACKED-POINTS-PLAN.md`）
+        val f = FloatArray(n * 3)
+        b.asFloatBuffer().get(f)
+        return PackedPts(f)
+    }
+
+    /** 同 [decode]，解的时候顺手加上偏移（分页画板：页内坐标 → 画布坐标，省掉再 map 一遍的 57 万个对象） */
+    fun decode(d: ByteArray?, dx: Float, dy: Float): List<Pt3>? {
+        if (d == null || d.isEmpty() || (d.size - 1) % 12 != 0 || d[0] != VERSION) return null
+        val n = (d.size - 1) / 12
+        val b = ByteBuffer.wrap(d, 1, d.size - 1).order(ByteOrder.LITTLE_ENDIAN)
+        val f = FloatArray(n * 3)
+        b.asFloatBuffer().get(f)
+        var k = 0
+        while (k < f.size) { f[k] += dx; f[k + 1] += dy; k += 3 }
+        return PackedPts(f)
     }
 }

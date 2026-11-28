@@ -175,6 +175,33 @@ class InkPayload(val raw: JSONObject) {
             return r
         }
 
+        /**
+         * 画板用的 [readStroke]：payload 带 `page` 时按 [originOf] 把点直接解成画布坐标（二进制快路径里解码时加偏移，
+         * 不再先解一遍再 map 一遍）。返回 (笔迹, page, 点是否已加过偏移)；page 的页不在 → 点没加偏移，调用方按孤儿丢掉。
+         */
+        fun readStrokeAt(
+            bytes: ByteArray, id: String, blob: ByteArray?, blobValid: Boolean,
+            originOf: (String) -> FloatArray?,
+        ): Triple<Stroke, String?, Boolean>? {
+            if (blobValid) {
+                val s = String(bytes, StandardCharsets.UTF_8)
+                val span = InkPointsScan.span(s)
+                if (span != null) {
+                    try {
+                        val rest = InkPayload(JSONObject(s.substring(0, span.first) + "[]" + s.substring(span.last + 1)))
+                        val pg = rest.page
+                        val o = pg?.let(originOf)
+                        val bp = if (o != null) InkPointsBlob.decode(blob, o[0], o[1]) else InkPointsBlob.decode(blob)
+                        if (bp != null) return Triple(rest.toStroke(id, 0).copy(pts = bp), pg, o != null)
+                    } catch (_: Exception) {
+                        // 退回下面的路径
+                    }
+                }
+            }
+            val r = readStroke(bytes, id, 0, blob, blobValid) ?: return null
+            return Triple(r.first, r.second, false)
+        }
+
         /** 只读 payload 里的 **JSON 点**（v18 迁移用：编成二进制补进 `points` 列）。解不出 → null */
         fun jsonPoints(bytes: ByteArray): List<Pt3>? {
             val s = String(bytes, StandardCharsets.UTF_8)

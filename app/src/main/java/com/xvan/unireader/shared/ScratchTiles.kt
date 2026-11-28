@@ -90,7 +90,19 @@ internal class ScratchTiles(
         if (s.pts.isEmpty()) return@getOrPut floatArrayOf(1f, 1f, 0f, 0f)
         var a0 = Float.MAX_VALUE; var b0 = Float.MAX_VALUE
         var a1 = -Float.MAX_VALUE; var b1 = -Float.MAX_VALUE
-        for (p in s.pts) {
+        val pts = s.pts
+        if (pts is PackedPts) {
+            val d = pts.raw()
+            var k = 0
+            while (k < d.size) {
+                val x = d[k]; val y = d[k + 1]
+                if (x < a0) a0 = x
+                if (x > a1) a1 = x
+                if (y < b0) b0 = y
+                if (y > b1) b1 = y
+                k += 3
+            }
+        } else for (p in pts) {
             if (p.x < a0) a0 = p.x
             if (p.x > a1) a1 = p.x
             if (p.y < b0) b0 = p.y

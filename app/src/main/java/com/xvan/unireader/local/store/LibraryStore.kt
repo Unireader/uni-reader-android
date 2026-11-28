@@ -2237,11 +2237,12 @@ class LibraryStore(private val db: Db) : Closeable {
         var orphan = 0
         for (it in items) {
             if (it.kind != BoardItem.KIND_INK) continue
-            val r = InkPayload.readStroke(it.payload, it.id, 0, it.points, it.pointsValid)
+            val r = InkPayload.readStrokeAt(it.payload, it.id, it.points, it.pointsValid) { pg ->
+                ps.originOf(pg)?.let { o -> floatArrayOf(o.ox, o.oy) }
+            }
             if (r == null) { bad++; continue }
-            val s = r.first
-            val pg = r.second
-            if (pg == null) { out.add(s); continue }
+            val (s, pg, shifted) = r
+            if (pg == null || shifted) { out.add(s); continue }
             val o = ps.originOf(pg)
             if (o == null) { orphan++; continue }
             out.add(s.copy(pts = s.pts.map { q -> Pt3(q.x + o.ox, q.y + o.oy, q.p) }))
@@ -2410,6 +2411,27 @@ class LibraryStore(private val db: Db) : Closeable {
             }
         }
         return InkDiff(deleted, updated, inserted)
+    }
+
+    /**
+     * 画板笔迹的增量落库（画布在内存里已经算好改了哪几条：擦除 `BoardController.commitErase`、撤销 / 重做 `BoardController.undo`）：
+     * [deletes] 整条删；[updates] 按 id 换点集与线宽；[inserts] 按给定 id 插（画布上已经是这个 id）。
+     * 不再像 [reconcileBoardStrokes] / [restoreBoardStrokes] 那样把整篇读出来对账——9400 条时一读 ~400ms，
+     * 原先擦一下 / 撤销一步都要读两遍（2026-11-28）。
+     */
+    fun applyBoardStrokeDiff(
+        boardId: String,
+        deletes: List<String>,
+        updates: List<Stroke>,
+        inserts: List<Stroke>,
+        ps: BoardPageSet = BoardPageSet.NONE,
+    ): InkDiff {
+        transaction {
+            for (id in deletes) deleteBoardItem(id)
+            for (st in updates) updateBoardStrokePoints(st.id, st.pts, ps, st.pen.w)
+            for (st in inserts) insertBoardStroke(boardId, st.pen, st.pts, st.id, ps)
+        }
+        return InkDiff(deletes.size, updates.size, inserts.size)
     }
 
     // ---------- 画板上的图片（board_item kind=2，Mac `BoardImage`；模式1 2026-10-29 起能加 / 挪 / 缩放 / 删） ----------

@@ -1160,8 +1160,10 @@ class ReaderActivity : Activity() {
         pushDrawerLibrary()
         // 老的默认图层行（v29 前全库共用一个 id，见 LibraryStore.inkLayerRowId）改成所属文档的 id，同步带给别的设备
         q.submit("默认图层按文档区分") { s -> runCatching { s.normalizeDefaultInkLayers() }.onFailure { Log.w(TAG, "默认图层改名失败", it) } }
-        // 笔迹整理（转二进制、摘 JSON 点，`../docs/BINARY-INK-PLAN.md §5`）：post 到本轮之后，排在开标签页的那几条读库后面
-        window.decorView.post { compactInkPoints(q, LibraryStore.InkCompactCursor(0, ""), 0) }
+        // 笔迹整理（转二进制、摘 JSON 点，`../docs/BINARY-INK-PLAN.md §5`）：延后 15 秒再扫。早就整理完的库也要全表扫一遍
+        // （同步下来的行可能还带 JSON 点，不能记「做完了」就不扫），9400 行的画板一扫 ~290ms，紧跟在打开后面会让
+        // 开画板 / 同步的读库排队等它（2026-11-28 实测「同步：读已拉修订号 等 615ms」）
+        window.decorView.postDelayed({ compactInkPoints(q, LibraryStore.InkCompactCursor(0, ""), 0) }, 15_000L)
         // 图片：开工作区时先对账再清掉待删除满 30 天的（同 Mac `WorkspaceManager.open`，`../docs/IMAGE-NOTE-PLAN.md §3`）
         window.decorView.post { purgeImages(q, dir) }
         // 定时备份：8 秒后先来一份（别和开标签页抢那几秒），之后每 6 小时（节流 30 分钟）

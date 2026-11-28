@@ -694,6 +694,27 @@ class ScratchCanvas @JvmOverloads constructor(
         invalidate()
     }
 
+    /**
+     * 按对象同一性把几条换成新版本（擦除切出来的段换上新 id：宿主要立刻给它们正式 id，免得库里和画布上对不上、
+     * 还得整篇重读一次纠正）。找不到的那条（已被别的改动换掉）跳过。
+     */
+    fun replaceStrokes(pairs: List<Pair<Stroke, Stroke>>) {
+        if (pairs.isEmpty()) return
+        val gone = ArrayList<Stroke>()
+        val put = ArrayList<Stroke>()
+        for ((old, new) in pairs) {
+            val i = strokes.indexOfFirst { it === old }
+            if (i < 0) continue
+            strokes[i] = new
+            gone.add(old)
+            put.add(new)
+        }
+        if (gone.isEmpty()) return
+        strokesChanged(gone, put)   // 🔴 每一处增删都要经它
+        refreshLassoSelection()
+        invalidate()
+    }
+
     /** 按本地 id 找一条已落画布的笔迹（乐观笔迹认领用；找不到 = 已被本地擦除/切段） */
     fun strokeById(id: String): Stroke? = strokes.firstOrNull { it.id == id }
 

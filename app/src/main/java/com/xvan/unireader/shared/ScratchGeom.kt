@@ -129,7 +129,22 @@ object ScratchGeom {
             x0 = min(x0, p.x); x1 = max(x1, p.x)
             y0 = min(y0, p.y); y1 = max(y1, p.y)
         }
-        for (s in strokes) for (p in s.pts) eat(p)
+        for (s in strokes) {
+            val pts = s.pts
+            if (pts is PackedPts) {
+                val d = pts.raw()
+                var k = 0
+                while (k < d.size) {
+                    any = true
+                    val x = d[k]; val y = d[k + 1]
+                    if (x < x0) x0 = x
+                    if (x > x1) x1 = x
+                    if (y < y0) y0 = y
+                    if (y > y1) y1 = y
+                    k += 3
+                }
+            } else for (p in pts) eat(p)
+        }
         livePts?.forEach(::eat)
         if (page != null) {
             any = true

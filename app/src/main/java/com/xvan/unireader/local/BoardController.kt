@@ -164,7 +164,7 @@ class BoardController(
             val ms = (System.nanoTime() - t0) / 1e6
             if (ms > 2) Log.i(PERF, "收笔主线程 ${"%.1f".format(ms)}ms（撤销快照 + 乐观落地 + 提前加页判断）")
         }
-        canvas.onEraseBegin = { before -> pushUndo(before) }
+        canvas.onEraseBegin = { before -> pushUndo(before); eraseBefore = before; eraseApplyGen = applyGen }
         canvas.onEraseFinish = { snapshot -> commitErase(snapshot) }
         // 框选生效时画布上已经是新位置：撤销要的是改之前的那份 = 现状里把改过的几条换回 before
         canvas.onLassoEdit = { e ->
@@ -933,6 +933,7 @@ class BoardController(
         } else {
             Log.i(TAG, "整表替换[$tag]：新表 ${list.size} 条，保留未落库 ${keep.size} 条")
         }
+        applyGen++
         canvas.setStrokes(list, keep)
     }
 
@@ -947,7 +948,7 @@ class BoardController(
         val id = newBoardId()
         val ps = pageSet
         val gen = layoutGen
-        canvas.addCommitted(Stroke(0, pen, pts, id))
+        canvas.addCommitted(Stroke(0, pen, com.xvan.unireader.shared.PackedPts.of(pts), id))
         pendingInk.add(id)
         recentInk[id] = android.os.SystemClock.uptimeMillis()
         val tSubmit = android.os.SystemClock.uptimeMillis()
@@ -1017,18 +1018,77 @@ class BoardController(
     val canUndo: Boolean get() = undoStack.isNotEmpty()
     val canRedo: Boolean get() = redoStack.isNotEmpty()
 
-    /** 顶栏撤销 / 重做在画板标签里走这里 */
+    /**
+     * 顶栏撤销 / 重做在画板标签里走这里。
+     *
+     * 画面**立刻**换成目标那份（原先等写库 + 整篇重读回来才换：一步 ~750ms，连按几下时中间的结果都因
+     * 「还有写操作在途」被丢掉，屏幕要等全部做完才动，存进重做栈的「撤销前」也就取成了旧画面——
+     * 2026-11-28 用户报「撤销和重做好像失效了」）。库里只按 id 比现状与目标、写差的那几行（[undoDiff]）；
+     * 有空 id / 重复 id 比不了才退回整篇对账。图片照旧整份恢复，但只读图片那几行。
+     */
     fun undo(redo: Boolean) {
         val q = queue ?: return
         val b = board ?: return
         val from = if (redo) redoStack else undoStack
+        Log.i(TAG, "按了${if (redo) "重做" else "撤销"}：撤销栈 ${undoStack.size} 步，重做栈 ${redoStack.size} 步")
         val target = from.removeLastOrNull() ?: return
-        val back = BoardStep(ArrayList(canvas.strokeList()))
+        val cur = canvas.strokeList()
+        val back = BoardStep(ArrayList(cur))
         (if (redo) undoStack else redoStack).addLast(back)
         val ps = pageSet
-        submitWrite(q, "画板${if (redo) "重做" else "撤销"}", { s ->
+        val what = "画板${if (redo) "重做" else "撤销"}"
+        val diff = undoDiff(cur, target.strokes)
+        if (diff == null) {
+            Log.i(TAG, "$what：现状 / 目标有空 id 或重复 id，走整篇对账")
+            undoFull(q, b, ps, what, target, back)
+            return
+        }
+        applyGen++
+        canvas.setStrokes(target.strokes)   // 乐观：画面立刻是目标那份，写失败 submitWrite 会按库重读
+        val t0 = android.os.SystemClock.uptimeMillis()
+        submitWrite(q, what, { s ->
+            val d = s.applyBoardStrokeDiff(b.id, diff.first, diff.second, diff.third, ps)
+            back.images = s.boardImageRows(b.id)
+            val pics = target.images?.let { rows ->
+                runCatching { s.restoreBoardImageRows(b.id, rows) }.onFailure { Log.e(TAG, "画板图片恢复失败", it) }
+                    .getOrNull()?.takeIf { it > 0 }
+                    ?.let { s.boardImageRows(b.id).mapNotNull { it.toPic(ps) } }
+            }
+            d to pics
+        }, { (d, pics) ->
+            Log.i(TAG, "$what（增量）：删 ${d.deleted} 改 ${d.updated} 插回 ${d.inserted}，" +
+                "提交到写完 ${android.os.SystemClock.uptimeMillis() - t0}ms")
+            if (pics != null && board?.id == b.id) canvas.setPics(pics)
+            updateBar()
+        })
+        updateBar()
+    }
+
+    /** 现状 [cur] → 目标 [want] 要写的库：(删的 id, 改的, 插回的)。有空 id 或重复 id → null */
+    private fun undoDiff(cur: List<Stroke>, want: List<Stroke>): Triple<List<String>, List<Stroke>, List<Stroke>>? {
+        val curById = HashMap<String, Stroke>(cur.size * 2)
+        for (st in cur) if (st.id.isEmpty() || curById.put(st.id, st) != null) return null
+        val wantById = HashMap<String, Stroke>(want.size * 2)
+        for (st in want) if (st.id.isEmpty() || wantById.put(st.id, st) != null) return null
+        val deletes = cur.filter { it.id !in wantById }.map { it.id }
+        val updates = ArrayList<Stroke>()
+        val inserts = ArrayList<Stroke>()
+        for (w in want) {
+            val c = curById[w.id]
+            when {
+                c == null -> inserts.add(w)
+                c === w -> {}
+                c.pts != w.pts || c.pen.w != w.pen.w -> updates.add(w)
+            }
+        }
+        return Triple(deletes, updates, inserts)
+    }
+
+    /** 老路：整篇对账 + 整篇重读（[undo] 比不了 id 时才走） */
+    private fun undoFull(q: StoreQueue, b: BoardNote, ps: BoardPageSet, what: String, target: BoardStep, back: BoardStep) {
+        submitWrite(q, what, { s ->
             runCatching { s.restoreBoardStrokes(b.id, target.strokes, ps) }
-                .onSuccess { Log.i(TAG, "画板${if (redo) "重做" else "撤销"}：删 ${it.deleted} 改 ${it.updated} 插回 ${it.inserted}") }
+                .onSuccess { Log.i(TAG, "$what：删 ${it.deleted} 改 ${it.updated} 插回 ${it.inserted}") }
                 .onFailure { Log.e(TAG, "画板撤销写库失败，回退到库里的状态", it) }
             back.images = s.boardImageRows(b.id)
             target.images?.let { rows ->
@@ -1148,10 +1208,68 @@ class BoardController(
     }
 
     /** 一次擦除手势收尾：期望状态交给队列 reconcile（同 ScratchController.commitErase） */
+    /** 这次擦除手势开始时画布上的整份（按对象同一性和收尾时比，见 [commitErase]） */
+    private var eraseBefore: List<Stroke>? = null
+    /** 擦除开始时的 [applyGen]：手势中途画布被库回读整表换过 → 同一性比不了，走老的整篇对账 */
+    private var eraseApplyGen = 0
+    /** [applyStrokes] 每上屏一次 +1 */
+    private var applyGen = 0
+
+    /**
+     * 擦除收尾：画布开始 / 结束两份按**对象同一性**比，直接得出删了哪几条、哪几条被切成了几段——
+     * 擦除只会摘掉原有的对象、放进新切出来的段，没动的条还是同一个对象。只写这几行，不读整篇、也不整篇重读
+     * （原先对账读一遍 + 写完重读一遍，9200 条时一次擦除 ~800ms，2026-11-28）。
+     * 切出来的第 2 段起当场换上新 id（同库里），画布与库保持一致。
+     */
     private fun commitErase(snapshot: List<Stroke>) {
+        val before = eraseBefore
+        eraseBefore = null
         val q = queue ?: return
         val b = board ?: return
         val ps = pageSet
+        if (before != null && eraseApplyGen == applyGen) {
+            val inBefore = java.util.IdentityHashMap<Stroke, Boolean>(before.size * 2)
+            for (st in before) inBefore[st] = true
+            val inAfter = java.util.IdentityHashMap<Stroke, Boolean>(snapshot.size * 2)
+            for (st in snapshot) inAfter[st] = true
+            val gone = before.filter { it !in inAfter }
+            val segsById = LinkedHashMap<String, MutableList<Stroke>>()
+            for (st in snapshot) if (st !in inBefore) segsById.getOrPut(st.id) { ArrayList() }.add(st)
+            val goneIds = HashSet<String>()
+            val clean = gone.all { it.id.isNotEmpty() && goneIds.add(it.id) } && segsById.keys.all { it in goneIds }
+            if (clean) {
+                if (gone.isEmpty()) return
+                val deletes = ArrayList<String>()
+                val updates = ArrayList<Stroke>()
+                val inserts = ArrayList<Stroke>()
+                val renames = ArrayList<Pair<Stroke, Stroke>>()
+                for (g in gone) {
+                    val segs = segsById[g.id]
+                    if (segs.isNullOrEmpty()) { deletes.add(g.id); continue }
+                    updates.add(segs[0])
+                    for (i in 1 until segs.size) {
+                        val fresh = segs[i].copy(id = newBoardId())
+                        renames.add(segs[i] to fresh)
+                        inserts.add(fresh)
+                    }
+                }
+                canvas.replaceStrokes(renames)
+                val t0 = android.os.SystemClock.uptimeMillis()
+                submitWrite(q, "画板擦除落库", { s -> s.applyBoardStrokeDiff(b.id, deletes, updates, inserts, ps) }, { d ->
+                    Log.i(TAG, "画板擦除落库（增量）：删 ${d.deleted} 条，改 ${d.updated} 条，插 ${d.inserted} 段，" +
+                        "提交到写完 ${android.os.SystemClock.uptimeMillis() - t0}ms")
+                })
+                return
+            }
+            Log.i(TAG, "擦除前后对不上（空 id / 重复 id / 来历不明的段）：走整篇对账")
+        } else if (before != null) {
+            Log.i(TAG, "擦除中途画布被库回读换过：走整篇对账")
+        }
+        commitEraseFull(q, b, ps, snapshot)
+    }
+
+    /** 老路：整篇读出来与画布对账，写完整篇重读（[commitErase] 判不了增量时才走） */
+    private fun commitEraseFull(q: StoreQueue, b: BoardNote, ps: BoardPageSet, snapshot: List<Stroke>) {
         // 必须在这里就 groupBy 定格：画布的 strokes 随后还会被回推整体换掉
         val local = snapshot.filter { it.id.isNotEmpty() }.groupBy { it.id }
         submitWrite(q, "画板擦除落库", { s ->
