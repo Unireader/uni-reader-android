@@ -420,7 +420,7 @@ python3 tools/icons/gen.py --sheet   # 顺带出 tools/icons/sheet.png 对照大
   纯规则 `Semantic`（量化 / 排序 / 融合，`SemanticTest`）；缓存与拉取 `SemanticVectors`（`noBackupFilesDir/search-vec/`，派生数据），`ServerSync` 一轮结束后调；
   模型文件 `EmbedModel`（外部私有目录 `models/`）；设置 `SemanticSearchSheet`（Agent 面板 ⋯「搜索设置…」）。只对服务器工作区。
   日程工具（`local/schedule/Schedule.kt` 纯规则 + `LibraryStore` 日程一节，SQL 照 Mac；删除走 `Trash.deleteSchedule`）。
-  习题工具（列题 / 读作答 / 批改 / 打开）：作答一页 `LibraryStore.exerciseAttemptPage`（SQL 照 Mac），批改 `judgeExerciseAttempt(by = "agent", feedback)`，
+  习题工具（列题 / 读作答 / 批改 / 打开 / 清除做题记录，后者走 `Trash.clearExerciseAttempts` 先归档）：作答一页 `LibraryStore.exerciseAttemptPage`（SQL 照 Mac），批改 `judgeExerciseAttempt(by = "agent", feedback)`，
   停在某道题 `ExerciseController.focus`。改批注 `update_annotations` 只动 payload 里要改的键。
   删除（`delete_annotations` / `delete_memory`）只经 `Trash.deleteAnnotations` / `deleteAgentMemories`：先归档、条数对上才删（红线 11）。插桩测试 `AgentEngineTest`（假 SSE 服务，不要 Key）+ `AgentToolsTest`（真工作区 + 假宿主）。
   写入：批注 / 高亮写进开着的那篇走 `LocalCanvasView.writeNotesExternally`（先进撤销栈，同界面新建）；`edit_markdown` 改的是编辑器里的字

@@ -177,6 +177,12 @@ class ExerciseController(private val a: Activity) : ExHost {
         if (deck != null) reload()
     }
 
+    /** Agent 清了这几道题的做题记录（`clear_exercise_records`）：这一轮在它们上的作答也去掉，再刷新。 */
+    fun recordsCleared(ids: List<String>) {
+        deck?.forgetAnswers(ids)
+        reloadFromRemote()
+    }
+
     private fun render() {
         val d = deck ?: return
         screen.show(d.view(scopeTitle(d.scope)))

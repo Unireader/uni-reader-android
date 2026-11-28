@@ -430,6 +430,8 @@ class ReaderActivity : Activity() {
 
         override fun exercisesChanged() = exercise.reloadFromRemote()
 
+        override fun exerciseRecordsCleared(ids: List<String>) = exercise.recordsCleared(ids)
+
         override fun markdownRename(rel: String, name: String, folder: String?, then: (String?) -> Unit) =
             renameMarkdown(rel, name, folder, quiet = true, then = then)
 

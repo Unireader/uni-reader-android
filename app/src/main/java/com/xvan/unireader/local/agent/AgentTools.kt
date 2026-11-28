@@ -86,6 +86,9 @@ interface AgentHost {
     /** 作答 / 错题本在库里变了（Agent 批改）：开着的练习页、抽屉的数就地刷新。 */
     fun exercisesChanged()
 
+    /** 这几道题的做题记录被 Agent 清了：开着的练习页把这一轮在它们上的作答也去掉，再刷新。 */
+    fun exerciseRecordsCleared(ids: List<String>) = exercisesChanged()
+
     /** 改名 / 挪目录（[folder] 相对 `Notes/`，null = 原目录）；开着的标签跟着换。[then] 在主线程，拿到新路径（撞名 / 失败 null）。 */
     fun markdownRename(rel: String, name: String, folder: String?, then: (String?) -> Unit)
 
@@ -159,6 +162,8 @@ class AgentToolset(private val host: AgentHost) {
         UpdateAnnotations(),
         // 习题（2026-11-16）
         ListExercises(), ListExerciseAttempts(), GradeExerciseAttempts(), OpenExercises(),
+        // 清除做题记录（2026-11-28，同 Mac `clear_exercise_records`，`../docs/EXERCISE-PLAN.md §31.1`）
+        ClearExerciseRecords(),
         // 日程（2026-11-16）
         ListSchedule(), AddScheduleItems(), UpdateScheduleItems(), DeleteSchedule(),
         // Markdown 笔记：打开 / 改名挪目录 / 删除（2026-11-16）
@@ -1015,6 +1020,72 @@ class AgentToolset(private val host: AgentHost) {
             }
             main { exercisesChanged() }
             return "Graded ${gs.size} answer(s).\n\n" + result.joinToString("\n\n")
+        }
+    }
+
+    private inner class ClearExerciseRecords : T(
+        "clear_exercise_records",
+        "Clear the user's practice records (their answers given in UniReader) for some exercises, so the questions count as not done again — only when the user asks (清除 / 清空 / 重置做题记录). Answers imported from the document stay; the mistakes list is updated to match the answers left. The questions themselves, their stars, notes and tags are not touched. Choose the questions either by exercise_ids, or in bulk: document (one book), group (questions not tied to a PDF) or all_documents (whole workspace), narrowed by filter, chapter and tag. Questions with no practice record are skipped. Everything cleared goes to the Trash as one item the user can put back. Use dry_run first to see how many would be cleared and tell the user before clearing a large batch.",
+        opt = listOf(
+            strArray("exercise_ids", "only these exercises (full id or first 8 characters, at most $MAX_DELETE_IDS); other filters are ignored; if any id is not found, nothing is cleared"),
+            str("document", "one book (id or title)"),
+            str("group", "the questions not tied to a PDF in this group; \"\" = the ones in no group; chapter is a path inside the group"),
+            bool("all_documents", "every question in the workspace (default false)"),
+            enumOf("filter", "only the user's mistakes or starred ones (default all)", "all", "mistakes", "starred"),
+            strArray("chapter", "only this chapter and its sub-sections (path, top level first); [] = only questions with no chapter"),
+            str("tag", "only questions carrying this tag (case-insensitive)"),
+            bool("dry_run", "only count what would be cleared; change nothing (default false)"),
+        ),
+    ) {
+        override suspend fun run(args: JSONObject): String {
+            val filter = args.optString("filter", "all").ifEmpty { "all" }
+            require(filter in listOf("all", "mistakes", "starred")) { "filter must be all, mistakes or starred" }
+            val idsArg = args.optJSONArray("exercise_ids")?.let { a -> (0 until a.length()).map { a.optString(it) } }.orEmpty()
+            require(idsArg.size <= MAX_DELETE_IDS) { "at most $MAX_DELETE_IDS exercise_ids per call" }
+            val dry = args.optBoolean("dry_run", false)
+            val all = db("Agent 列习题") { it.exercises() }
+            val picked = if (idsArg.isNotEmpty()) resolveExercises(all, idsArg) else {
+                val group = if (args.has("group") && !args.isNull("group")) args.optString("group").trim() else null
+                val allDocs = args.optBoolean("all_documents", false)
+                val docArg = args.optString("document", "").trim()
+                require(group != null || allDocs || docArg.isNotEmpty()) { "say which exercises: exercise_ids, document, group, or all_documents true" }
+                val chapter = args.optJSONArray("chapter")?.let { a -> (0 until a.length()).map { a.optString(it).trim() }.filter { it.isNotEmpty() } }
+                val tag = args.optString("tag", "").trim()
+                val docs = db("Agent 列文档") { it.allDocuments() }
+                val docOrder = docs.withIndex().associate { it.value.id to it.index }
+                var rows = when {
+                    group != null -> all.filter { e ->
+                        e.documentId == null && if (group.isEmpty()) e.chapter.isEmpty()
+                        else com.xvan.unireader.local.exercise.ExChapter.contains(listOf(group) + chapter.orEmpty(), e.chapter)
+                    }
+                    allDocs -> all
+                    else -> { val d = resolveDoc(docArg); all.filter { it.documentId == d.id } }
+                }
+                if (group == null && chapter != null) rows = rows.filter { com.xvan.unireader.local.exercise.ExChapter.contains(chapter, it.chapter) }
+                if (tag.isNotEmpty()) rows = rows.filter { e -> e.tags.any { it.equals(tag, ignoreCase = true) } }
+                rows.filter { filter == "all" || (filter == "mistakes" && it.wrong) || (filter == "starred" && it.starred) }
+                    .sortedWith(compareBy({ docOrder[it.documentId] ?: Int.MAX_VALUE }, { it.page ?: -1 }, { it.seq }, { it.createdAt }))
+            }
+            val done = db("Agent 查做过的题") { it.exercisesWithAttempts(picked.map { it.id }) }.toSet()
+            val todo = picked.filter { it.id in done }
+            val skipped = picked.size - todo.size
+            if (dry) return "Would clear the practice records of ${todo.size} question(s); $skipped chosen question(s) have none. Nothing changed."
+            if (todo.isEmpty()) return "None of the ${picked.size} chosen question(s) has a practice record; nothing cleared."
+            val ws = main { workspaceDir } ?: throw IllegalStateException("No workspace is open.")
+            val first = todo[0]
+            val title = main {
+                if (todo.size == 1) string(com.xvan.unireader.R.string.ex_clear_trash_one, first.number.ifEmpty { first.id.take(8) })
+                else string(com.xvan.unireader.R.string.ex_clear_trash_many, todo.size)
+            }
+            val ids = todo.map { it.id }
+            db("Agent 清做题记录") { s ->
+                val docTitle = first.documentId?.let { id -> s.allDocuments().firstOrNull { it.id == id }?.title }.orEmpty()
+                com.xvan.unireader.local.Trash.clearExerciseAttempts(s, ws, ids, title, docTitle)
+            }
+            main { exerciseRecordsCleared(ids) }
+            return "Cleared the practice records of ${todo.size} question(s) ($skipped had none); they are in the Trash.\n" +
+                todo.take(50).joinToString("\n") { "- [${it.id.take(8)}]${if (it.number.isNotEmpty()) " #${it.number}" else ""}" } +
+                if (todo.size > 50) "\n…and ${todo.size - 50} more" else ""
         }
     }
 
