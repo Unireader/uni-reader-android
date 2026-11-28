@@ -40,7 +40,7 @@ class PdfSource(
     ctx: Context,
     private val file: File,
     /** 位图缓存上限（字节）。默认按**设备总内存**算（见 [PageWidths.cacheBytes]，两模式同一口径） */
-    cacheBytes: Int = PageWidths.cacheBytes(ctx),
+    cacheBytes: Int = minOf(PageWidths.cacheBytes(ctx), PageWidths.LOCAL_CACHE_MAX),
     /** 这个文件的内容 hash（页图缓存键的显示身份要用它，见 [displayKey]）。不知道就空串 */
     contentHash: String = "",
     /** 库里**开着**的对齐参数表（[com.xvan.unireader.local.store.LibraryStore.activePageAlign]）；没开 = null */
@@ -62,6 +62,12 @@ class PdfSource(
          * [PageWidths]（模式2 退到后台也缩到它，见 `PageFetcher.setForeground`）。
          */
         const val BACKGROUND_CACHE_BYTES = PageWidths.BACKGROUND_CACHE_BYTES
+
+        /** 载入过的页估计超过这么多字节就重开文档（见 [loadedSinceOpen]） */
+        const val REOPEN_BYTES = 64L * 1024 * 1024
+
+        /** 核对模式：两种取尺寸的办法都跑、逐页比（只在验证时打开；开着就又会逐页载入、吃内存） */
+        const val VERIFY_SIZES = false
 
         /** 书签递归上限（防循环书签把栈吃穿；Pdfium 自己那层也有同类上限） */
         const val MAX_TOC_DEPTH = 16
@@ -108,15 +114,44 @@ class PdfSource(
     }
 
     private val core = PdfiumCore(ctx)
-    private val pfd: ParcelFileDescriptor =
+    private var pfd: ParcelFileDescriptor =
         ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
-    private val doc = core.newDocument(pfd)
+    private var doc = core.newDocument(pfd)
 
     /** Pdfium 的文档/页对象跨线程要串行化访问；渲染本身也是 CPU 密集，一条工作线程足够 */
     private val docLock = Any()
 
     // 注意是函数不是属性：pdfiumandroid 里声明的是 `fun getPageCount()`，openPage 也返回可空
     val pageCount: Int = synchronized(docLock) { doc.getPageCount() }
+
+    /**
+     * 载入过的页（自上次开文档起）。**Pdfium 载入一页时解析出的内容挂在文档上，关页也不放**（扫描书一页就是一整张图的数据，
+     * 虚拟机实测高数 18 讲翻 160 页原生内存 188 → 483MB），只有关文档才还。于是按「载入过的页 × 文件平均每页字节」估，
+     * 超过 [REOPEN_BYTES] 就悄悄关掉重开一次（页尺寸已不靠逐页载入，重开只是几毫秒）。2026-11-28 内存审计。
+     */
+    private val loadedSinceOpen = HashSet<Int>()
+    private val bytesPerPage: Long = file.length() / max(1, pageCount)
+    private var reopens = 0
+
+    /** 载入一页（**调用方已持 [docLock]**、且手上没有别的页开着）。必要时先重开文档 */
+    private fun loadPage(page: Int) = run {
+        if (page !in loadedSinceOpen && (loadedSinceOpen.size + 1) * bytesPerPage > REOPEN_BYTES) reopenDoc()
+        loadedSinceOpen.add(page)
+        doc.openPage(page)
+    }
+
+    private fun reopenDoc() {
+        val t0 = android.os.SystemClock.uptimeMillis()
+        val n0 = android.os.Debug.getNativeHeapAllocatedSize()
+        runCatching { doc.close() }
+        runCatching { pfd.close() }
+        pfd = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
+        doc = core.newDocument(pfd)
+        reopens++
+        Log.i(TAG, "${file.name} 载入过 ${loadedSinceOpen.size} 页（估 ${loadedSinceOpen.size * bytesPerPage / 1048576}MB）→ 重开文档第 $reopens 次，" +
+            "${android.os.SystemClock.uptimeMillis() - t0}ms，原生内存 ${(android.os.Debug.getNativeHeapAllocatedSize() - n0) / 1048576}MB")
+        loadedSinceOpen.clear()
+    }
 
     /** 逐页**原始**显示尺寸（pt，[displaySize] 口径）。出图时 Pdfium 按它画原页，对外不露 */
     private val rawSizes: List<FloatArray> = readAllPageSizes()
@@ -217,6 +252,9 @@ class PdfSource(
         Log.i(TAG, "${file.name} 缓存上限 → ${want / 1024 / 1024}MB（前台=$fg）")
     }
 
+    /** 内存审计打点：页图缓存 已用 / 上限 */
+    fun memStats(): String = "页图缓存 ${cache.size() / 1048576}/${cache.maxSize() / 1048576}MB ${cache.snapshot().size}张"
+
     private class Req(val page: Int, val widthPx: Int, val gen: Int, val cb: (Bitmap?) -> Unit)
 
     private val queue = ArrayDeque<Req>()
@@ -264,7 +302,7 @@ class PdfSource(
         val t = synchronized(docLock) {
             if (closed || page !in 0 until pageCount) return ""
             runCatching {
-                doc.openPage(page)?.use { p ->
+                loadPage(page)?.use { p ->
                     p.openTextPage().use { tp ->
                         val n = tp.textPageCountChars()
                         if (n <= 0) "" else tp.textPageGetText(0, n) ?: ""
@@ -285,7 +323,7 @@ class PdfSource(
         val h = rawSizes.getOrNull(page)?.getOrNull(1) ?: return 0f
         if (h <= 0f) return 0f
         runCatching {
-            doc.openPage(page)?.use { p ->
+            loadPage(page)?.use { p ->
                 p.openTextPage().use { tp ->
                     val box = tp.textPageGetCharBox(charIndex) ?: return@use 0f
                     (1f - maxOf(box.top, box.bottom) / h).coerceIn(0f, 1f)
@@ -305,7 +343,7 @@ class PdfSource(
         val h = sz[1]
         if (w <= 0f || h <= 0f) return emptyList()
         runCatching {
-            doc.openPage(page)?.use { p ->
+            loadPage(page)?.use { p ->
                 p.openTextPage().use { tp ->
                     val n = tp.textPageCountRects(start, count)
                     (0 until n).mapNotNull { i ->
@@ -477,7 +515,7 @@ class PdfSource(
         val bmp = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
         Canvas(bmp).drawColor(Color.WHITE)
         synchronized(docLock) {
-            val p = doc.openPage(page) ?: run { bmp.recycle(); return null }
+            val p = loadPage(page) ?: run { bmp.recycle(); return null }
             p.use { it.renderPageBitmap(bmp, -ox, -oy, pageW, pageH, true, false) }
         }
         return bmp
@@ -489,7 +527,7 @@ class PdfSource(
         // PDF 页面本身是透明底，白底要自己铺——不铺的话夜间反色与叠墨迹都会出鬼影
         Canvas(bmp).drawColor(Color.WHITE)
         synchronized(docLock) {
-            val p = doc.openPage(page) ?: run {
+            val p = loadPage(page) ?: run {
                 Log.w(TAG, "openPage($page) 返回 null")
                 bmp.recycle()
                 return null
@@ -549,11 +587,42 @@ class PdfSource(
         return out
     }
 
+    /**
+     * 逐页尺寸，**不载入页面**（2026-11-28 内存审计）：原先逐页 `openPage` 取页框，Pdfium 载入页面时会解析整页内容
+     * （扫描书 = 那一页的整张图的数据），而且解析出的对象挂在文档上、关页也不放——打开 371MB 的书原生内存就涨 371MB，
+     * 三本大书同时开着近 1GB（虚拟机实测「尺寸表已就绪 … 原生内存 +371MB，文件 371MB」）。
+     * 改用 `FPDF_GetPageSizeByIndex`：只读页字典（页框顺着继承找、裁切框 ∩ 媒体框、按旋转换边），不碰内容。
+     * pdfiumandroid 2.0.1 只在内部类上露了它（`NativePage.getPageSizeByIndex(文档指针, 页号, dpi)`，返回整数像素），
+     * 文档指针要反射取；按 7200 dpi 取再除 100 = 0.01pt 精度。取不到（接口变了 / 某页读不出）→ 那一页回老路。
+     */
+    private fun pageSizesByIndex(): List<FloatArray?>? = runCatching {
+        // 这两个类在 pdfiumandroid-core 里，编译期看不到，全走反射（正式包不混淆；将来开混淆要给这三个类加保留规则）
+        val du = doc.javaClass.getMethod("getDocument\$pdfiumandroid").invoke(doc)!!
+        val ptr = du.javaClass.getMethod("getMNativeDocPtr").invoke(du) as Long
+        val npClass = Class.forName("io.legere.pdfiumandroid.core.jni.NativePage")
+        val np = npClass.getConstructor().newInstance()
+        val m = npClass.getMethod("getPageSizeByIndex", java.lang.Long.TYPE, Integer.TYPE, Integer.TYPE)
+        List<FloatArray?>(pageCount) { i ->
+            val wh = m.invoke(np, ptr, i, 7200) as IntArray
+            val w: Int = wh[0]
+            val h: Int = wh[1]
+            if (w > 0 && h > 0) floatArrayOf(w / 100f, h / 100f) else null
+        }
+    }.onFailure { Log.w(TAG, "按页号取尺寸不可用，逐页载入", it) }.getOrNull()
+
     private fun readAllPageSizes(): List<FloatArray> = synchronized(docLock) {
+        val n0 = android.os.Debug.getNativeHeapAllocatedSize()
+        val t0 = android.os.SystemClock.uptimeMillis()
+        val fast = pageSizesByIndex()
         val out = ArrayList<FloatArray>(pageCount)
+        var slow = 0
+        var diff = 0
         for (i in 0 until pageCount) {
+            val f = fast?.getOrNull(i)
+            if (f != null && !VERIFY_SIZES) { out.add(f); continue }
+            slow++
             val s = runCatching {
-                doc.openPage(i)?.use { p ->
+                loadPage(i)?.use { p ->
                     val rot = runCatching { p.getPageRotation() }.getOrDefault(0)
                     val own = displaySize(
                         crop = runCatching { p.getPageCropBox() }.getOrNull(),
@@ -571,9 +640,15 @@ class PdfSource(
                     }
                 }
             }.onFailure { Log.w(TAG, "第 $i 页取尺寸失败，按 0 记", it) }.getOrNull()
-            out.add(s ?: floatArrayOf(0f, 0f))
+            if (f != null && s != null && (abs(f[0] - s[0]) > 0.02f || abs(f[1] - s[1]) > 0.02f)) {
+                if (diff < 5) Log.w(TAG, "第 $i 页尺寸两种取法不一致：按页号 ${f[0]}×${f[1]}，载入页面 ${s[0]}×${s[1]}")
+                diff++
+            }
+            out.add(s ?: f ?: floatArrayOf(0f, 0f))
         }
-        Log.i(TAG, "${file.name}：$pageCount 页，尺寸表已就绪")
+        if (VERIFY_SIZES) Log.i(TAG, "${file.name}：尺寸核对 $pageCount 页，不一致 $diff 页")
+        Log.i(TAG, "${file.name}：$pageCount 页，尺寸表已就绪（${android.os.SystemClock.uptimeMillis() - t0}ms，" +
+            "原生内存 +${(android.os.Debug.getNativeHeapAllocatedSize() - n0) / 1048576}MB，文件 ${file.length() / 1048576}MB，逐页载入 $slow 页）")
         return out
     }
 

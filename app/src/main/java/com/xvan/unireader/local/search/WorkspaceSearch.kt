@@ -96,6 +96,9 @@ object WorkspaceSearch {
         override fun removeEldestEntry(e: MutableMap.MutableEntry<String, Cached>?) = size > 12
     }
 
+    /** 系统要内存 / 换工作区：切好的块放掉（下次搜索按 OCR 重新切） */
+    fun dropMemory() { synchronized(pdfCache) { pdfCache.clear() } }
+
     /**
      * 一本书：OCR 文字够 8 个字的页成块，其余页记进 [PdfPart.missingPages]。**在库队列线程上调。**
      * 用有 OCR 的那个版本的 hash（一本书几个版本时）。

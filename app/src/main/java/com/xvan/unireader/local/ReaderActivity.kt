@@ -92,7 +92,7 @@ import kotlin.math.min
  * - **懒装载**：标签页只有被激活过才装载（Pdfium 开文档 + 读**全部**页尺寸表 + 读笔迹，
  *   几百页的文档是秒级）。没装载的标签页在内存里只有 id 和标题。
  * - **LRU 保活 [MAX_LIVE] 篇**：装载过的留着（切回来是瞬间的），超出就把最久没看的那篇卸掉；
- *   退到背景的那几篇丢掉页图位图（[PageCanvasView.trimImages]）并把 Pdfium 缓存缩额
+ *   退到背景的那几篇页图只留视口那几页（[PageCanvasView.trimToVisible]）并把 Pdfium 缓存缩额
  *   （[PdfSource.setForeground]），否则三份各按堆的 1/3 分配必然 OOM。
  *
  * 进度**双向续接**（`§11.3`）：打开时按 `document` 的四列复原（先缩放再滚——顺序反了 offY 还是
@@ -168,6 +168,8 @@ class ReaderActivity : Activity() {
 
         var canvas: LocalCanvasView? = null
         var pdf: PdfSource? = null
+        /** 画板标签分到的那一份（[boardPool]）；null = 没打开过 / 保活名额让给别的画板了 */
+        var boardCtl: BoardController? = null
         /** 标签总览（手机排法）卡片上的缩略图：离开这一篇 / 打开总览时截的（[captureThumb]），关标签就丢 */
         var thumb: android.graphics.Bitmap? = null
         /** 打开的那个文件的内容哈希（扫描页增强按它记开关）。 */
@@ -261,8 +263,16 @@ class ReaderActivity : Activity() {
     /** 草稿纸（模式1 全链路）：覆盖层画布 + 浮条 + 列表/纸样面板 + 库读写 */
     private lateinit var scratch: ScratchController
 
-    /** 画板笔记（`../docs/BOARD-NOTE-PLAN.md §5`）：画板标签激活时铺满内容区的那块画布 + 浮条 + 库读写 */
-    private lateinit var board: BoardController
+    /**
+     * 画板笔记（`../docs/BOARD-NOTE-PLAN.md §5`）：每份 = 铺满内容区的一块画布 + 浮条 + 库读写。
+     * 2026-11-28 起**切标签不销毁**：一个画板标签占一份（[Tab.boardCtl]），切走只藏起来（[BoardController.park]），
+     * 切回来直接显示、缺的块补画；最多同时留 [MAX_LIVE] 份，再开新的就把最久没看的那篇放掉（[takeBoardCtl]）。
+     * 份数固定、开界面时一次建好：浮条的键要在 `Toolbox.attach` 之前登记（同名键一颗，哪份开着就是哪份）。
+     */
+    private val boardPool = ArrayList<BoardController>()
+
+    /** 当前画板标签那一份；当前不是画板（或还没分到）时给第一份——只用于不看具体哪篇的调用（[BoardController.displayName]） */
+    private val board: BoardController get() = curTab()?.boardCtl ?: boardPool[0]
 
     /**
      * 画板标签的**工具状态**（笔 / 橡皮 / 模式 / 尺子 / 双指滚动）。工具在模式1 是挂在每块阅读画布上的，
@@ -510,7 +520,7 @@ class ReaderActivity : Activity() {
                             val file = rd.file
                             runInBackground(
                                 what = "参考窗开 PDF ${file.name}",
-                                work = { PdfSource(applicationContext, file, contentHash = rd.hash, align = rd.align) },
+                                work = { PdfSource(applicationContext, file, cacheBytes = com.xvan.unireader.shared.PageWidths.SIDE_CACHE_BYTES, contentHash = rd.hash, align = rd.align) },
                                 ok = { src ->
                                     refSource?.close()   // 换书 = 当场放掉上一本（它吊着一个文件）
                                     refSource = src
@@ -960,8 +970,7 @@ class ReaderActivity : Activity() {
             }
         }
         // 画板笔记：整页一块画布 + 浮条（数据读写全在 BoardController，这里只接线）
-        board = BoardController(this).apply {
-            toolsProvider = {
+        val boardTools0: () -> ScratchCanvas.Tools? = {
                 toolCanvas()?.let { c ->
                     ScratchCanvas.Tools(
                         inkTool = c.mode == MODE_NOTE && !c.noteMode,
@@ -975,13 +984,17 @@ class ReaderActivity : Activity() {
                         relativeInk = c.relativeInkWidth,
                     )
                 }
-            }
-            onBoardList = { showBoardPicker() }
-            onBoardChanged = { b -> onBoardRowChanged(b) }
-            canvas.onLassoSelChanged = { refreshHud() }
+        }
+        repeat(MAX_LIVE) {
+            boardPool.add(BoardController(this).apply {
+                toolsProvider = boardTools0
+                onBoardList = { showBoardPicker() }
+                onBoardChanged = { b -> onBoardRowChanged(b) }
+                canvas.onLassoSelChanged = { if (curTab()?.boardCtl === this) refreshHud() }
+            })
         }
         exScratch = BoardController(this, exercise = true).apply {
-            toolsProvider = this@ReaderActivity.board.toolsProvider   // 同一份工具状态（boardTools）
+            toolsProvider = boardTools0   // 同一份工具状态（boardTools）
             onExerciseClose = { this@ReaderActivity.exercise.screen.setScratchShown(false) }
             canvas.onLassoSelChanged = { refreshHud() }
             onHudChanged = { if (exScratchOpen()) refreshHud() }
@@ -1002,7 +1015,7 @@ class ReaderActivity : Activity() {
             // PDF 上一笔都落不下——这是这个功能的定义）。topMargin 由 applyChromeHeight 让开 chrome。
             addView(scratch.canvas, FrameLayout.LayoutParams(-1, -1))
             // 画板标签的整页画布：与草稿纸同一层级（chrome 之下，topMargin 同由 applyChromeHeight 给）
-            addView(board.canvas, FrameLayout.LayoutParams(-1, -1))
+            for (bc in boardPool) addView(bc.canvas, FrameLayout.LayoutParams(-1, -1))
             // 习题标签的整页（同画板：chrome 之下，topMargin 由 applyChromeHeight 给）
             addView(exercise.screen.view, FrameLayout.LayoutParams(-1, -1))
             addView(md.view, FrameLayout.LayoutParams(-1, -1))   // Markdown 笔记标签的整页（同习题）
@@ -1024,14 +1037,14 @@ class ReaderActivity : Activity() {
             minTop = { chromeHeight() }
             below = selectBar.view
             adopt(scratch.barView as LinearLayout, Toolbox.SCRATCH_BAR_KEYS) { scratch.barView.visibility == View.VISIBLE }
-            adopt(board.barView as LinearLayout, Toolbox.BOARD_BAR_KEYS) { board.barView.visibility == View.VISIBLE }
+            for (bc in boardPool) adopt(bc.barView as LinearLayout, Toolbox.BOARD_BAR_KEYS) { bc.barView.visibility == View.VISIBLE }
             adopt(exScratch.barView as LinearLayout, Toolbox.BOARD_BAR_KEYS + "padClose") { exScratch.barView.visibility == View.VISIBLE }
             attach(root)
         }
         scratch.onBarShown = { bar.tools.refresh() }
-        board.onBarShown = { bar.tools.refresh() }
+        for (bc in boardPool) bc.onBarShown = { bar.tools.refresh() }
         exScratch.onBarShown = { bar.tools.refresh() }
-        board.onHudChanged = { if (curTab()?.isBoard == true) refreshHud() }   // 画板滚动 / 加页 → 顶栏页码跟着变
+        for (bc in boardPool) bc.onHudChanged = { if (curTab()?.boardCtl === bc) refreshHud() }   // 画板滚动 / 加页 → 顶栏页码跟着变
         setContentView(root)
         barH = bar.height()
         applyChromeHeight()
@@ -1039,6 +1052,7 @@ class ReaderActivity : Activity() {
         // 进度落库的心跳**只起一条**，由它自己认当前是哪个标签页（每装载一篇就起一条的话，
         // 开到第三篇时一秒钟要写三次库）
         handler.postDelayed(saver, SAVE_INTERVAL_MS)
+        handler.postDelayed(memTicker, 30_000L)
         // 顶栏避开状态栏：不处理的话按钮压在时钟上，点击会被系统栏吃掉（见 shared/Insets.kt）。
         root.onSystemInsets { left, top, right, bottom ->
             barH = bar.applyTopInset(top)
@@ -1060,9 +1074,9 @@ class ReaderActivity : Activity() {
             it.topMargin = h.toInt()
             scratch.canvas.layoutParams = it
         }
-        (board.canvas.layoutParams as? FrameLayout.LayoutParams)?.let {
+        for (bc in boardPool) (bc.canvas.layoutParams as? FrameLayout.LayoutParams)?.let {
             it.topMargin = h.toInt()
-            board.canvas.layoutParams = it
+            bc.canvas.layoutParams = it
         }
         (exercise.screen.view.layoutParams as? FrameLayout.LayoutParams)?.let {
             it.topMargin = h.toInt()
@@ -1136,7 +1150,7 @@ class ReaderActivity : Activity() {
         libDocs = o.docs
         libBoards = o.boards
         libWebs = o.webs
-        board.bind(q, dir)
+        for (bc in boardPool) bc.bind(q, dir)
         exScratch.bind(q, dir)
         // 习题：书名先给一份（恢复习题标签时要拿范围名），抽屉的分组随后从库里读
         exercise.bind(q, dir)
@@ -1353,7 +1367,8 @@ class ReaderActivity : Activity() {
     private fun closeWorkspace(syncAfter: Boolean = true, onClosed: (() -> Unit)? = null) {
         scratch.close()   // 开着的草稿纸属于这个工作区的文档，随它一起收
         scratch.bind(null, "", emptyList())
-        board.bind(null, null)   // 画板同理（bind(null) 顺带收起）
+        for (bc in boardPool) bc.bind(null, null)   // 画板同理（bind(null) 顺带收起）
+        for (t in tabs) t.boardCtl = null
         exercise.screen.setScratchShown(false)
         exScratch.bind(null, null)
         libBoards = emptyList()
@@ -2325,8 +2340,7 @@ class ReaderActivity : Activity() {
         val q = queue ?: return
         q.submit(what, { s -> runCatching { body(s) }.onFailure { Log.e(TAG, "$what 写库失败", it) } }, {
             refreshBoards {
-                val cur = board.board ?: return@refreshBoards
-                board.applyExternal(libBoards.firstOrNull { it.id == cur.id })
+                applyExternalBoards()
             }
         })
     }
@@ -2363,7 +2377,8 @@ class ReaderActivity : Activity() {
         if (tables.any { it in setOf("document", "variant", "location", "meta") }) refreshDrawerLibrary()
         if (tables.any { it.startsWith("board_") }) {
             refreshBoards()
-            if (curTab()?.isBoard == true) board.reloadFromRemote()   // 开着的画板整篇重读
+            // 眼前这篇整篇重读；背景里留着的那几份记下，切回来再读
+            for (bc in boardPool) if (curTab()?.boardCtl === bc) bc.reloadFromRemote() else bc.markStale()
         }
         if (tables.any { it.startsWith("exercise") }) exercise.reloadFromRemote()   // 开着的练习页就地刷新
         // 网页：列表重读、开着的那份跟上（清单变了重载 / 文件下完收提示）；页面存的数据变了 → 页面收到 unireader:change
@@ -2393,24 +2408,61 @@ class ReaderActivity : Activity() {
      */
     private fun activateBoard(t: Tab) {
         ensureBoardTools()
+        // 留着的那份还开着这一篇：直接显示，不读库（缺的块按需补画，背景期间别处改过的那份自己补读）
+        val kept = t.boardCtl
+        if (kept != null && kept.board?.id == t.boardId && kept.resume()) {
+            Log.i(TAG, "切回画板《${t.title}》：留着的那份直接显示")
+            hideOpening()
+            refreshHud()
+            return
+        }
+        val ctl = takeBoardCtl(t)
         showOpening("正在打开《${t.title}》…")
         val q = queue ?: return
         val id = t.boardId
         // 页与画板行一起读（分页画板首屏就按页宽适配，不先闪一下无限画布）
         q.submit("读画板行 ${id.take(8)}", { s -> s.board(id) to s.boardPages(id) }, { (b, pages) ->
-            if (curTab() !== t) return@submit   // 排队期间切走了
+            if (curTab() !== t || t.boardCtl !== ctl) return@submit   // 排队期间切走了 / 那份让给了别的画板
             if (b == null) {
                 failToOpen(t, getString(R.string.board_open_failed))
                 return@submit
             }
-            val name = board.displayName(b)
+            val name = ctl.displayName(b)
             if (t.title != name) { t.title = name; refreshTabsBar() }
             title = name
-            board.open(b, pages)
+            ctl.open(b, pages)
             hideOpening()
             refreshHud()
             if (libBoards.none { it.id == b.id }) refreshBoards()
         })
+    }
+
+    /**
+     * 给画板标签 [t] 分一份控制器：已经有就用它；否则先找没人用的，都占着就把最久没看的那个画板标签的那份放掉
+     * （它的视口在 [BoardController.close] 里落库，再切回去就是一次普通的打开）。
+     */
+    private fun takeBoardCtl(t: Tab): BoardController {
+        t.boardCtl?.let { return it }
+        val owners = tabs.filter { it.boardCtl != null }
+        val free = boardPool.firstOrNull { bc -> owners.none { it.boardCtl === bc } }
+        val ctl = free ?: run {
+            val victim = owners.filter { it !== t }.minByOrNull { it.usedAt }!!
+            Log.i(TAG, "画板保活上限 $MAX_LIVE 篇：放掉《${victim.title}》（最久没看）")
+            val v = victim.boardCtl!!
+            victim.boardCtl = null
+            v
+        }
+        ctl.close()
+        t.boardCtl = ctl
+        return ctl
+    }
+
+    /** 画板行在别处改了名 / 删了（书库、抽屉、回到前台）：留着的每一份都跟着库走 */
+    private fun applyExternalBoards() {
+        for (bc in boardPool) {
+            val cur = bc.board ?: continue
+            bc.applyExternal(libBoards.firstOrNull { it.id == cur.id })
+        }
     }
 
     /**
@@ -2476,6 +2528,8 @@ class ReaderActivity : Activity() {
         if (wh != null && wh[0] > 0f) wh[1] / wh[0] else 0f
     }
 
+    private val memAfterSwitch = Runnable { logMem("切换后 2 秒") }
+
     private fun activate(i: Int) {
         val t = tabs.getOrNull(i) ?: return
         val prev = curTab()
@@ -2487,6 +2541,8 @@ class ReaderActivity : Activity() {
         if (prev != null && prev !== t) deactivate(prev)
         active = i
         t.usedAt = SystemClock.uptimeMillis()
+        handler.removeCallbacks(memAfterSwitch)
+        handler.postDelayed(memAfterSwitch, 2000L)
         if (t.isBoard || t.isExercise || t.isMarkdown || t.isWeb) {
             // 画板 / 习题 / Markdown 标签：没有 PDF、没有草稿纸，草稿纸绑空（入口列不出别篇的纸）
             scratch.bind(queue, "", emptyList())
@@ -2528,7 +2584,11 @@ class ReaderActivity : Activity() {
 
     /** 退到背景：进度先落库（随时可能被 LRU 卸掉），再把这一屏的位图与缓存额度让出来 */
     private fun deactivate(t: Tab) {
-        if (t.isBoard) board.close()   // 画板标签切走即收（视口不落库，重开回中，三端契约）
+        if (t.isBoard) t.boardCtl?.let { bc ->   // 画板标签切走只藏起来（2026-11-28 起不销毁，最多留 MAX_LIVE 份）
+            val n0 = android.os.Debug.getNativeHeapAllocatedSize()
+            bc.park()
+            Log.i("UniReader/Mem", "画板《${t.title.take(12)}》退到背景：原生 ${(n0 - android.os.Debug.getNativeHeapAllocatedSize()) / 1048576}MB 放掉，剩 ${bc.canvas.memStats()}")
+        }
         if (t.isExercise) {
             exercise.screen.setScratchShown(false)   // 题目草稿纸跟着收起（下次进来先看题）
             exercise.close()           // 练到哪了在 LocalExerciseDeck 里，切回来接着练
@@ -2539,12 +2599,14 @@ class ReaderActivity : Activity() {
         saveProgress(t)
         scratch.close()   // 草稿纸属于「当前这篇」：切走即关（视口不落库，重开回中，三端契约）
         selectBar.hide()  // 划字浮条同理：它指着的是刚切走那一篇的选区
+        val n0 = android.os.Debug.getNativeHeapAllocatedSize()
         t.canvas?.let { c ->
             c.clearTransient()   // 环形盘/压感环/划字选区留在背景标签页上没有意义
             c.visibility = View.GONE
-            c.trimImages()
+            c.trimToVisible()   // 只留视口那几页：切回来当场有图，不再白一下重出（2026-11-28）
         }
         t.pdf?.setForeground(false)
+        if (t.pdf != null) Log.i("UniReader/Mem", "PDF《${t.title.take(12)}》退到背景：原生 ${(n0 - android.os.Debug.getNativeHeapAllocatedSize()) / 1048576}MB 放掉，剩 ${t.pdf?.memStats()}")
     }
 
     /**
@@ -2898,7 +2960,8 @@ class ReaderActivity : Activity() {
         val t = tabs.getOrNull(i) ?: return null
         saveProgress(t)
         if (i == active) scratch.close()   // 正开着的草稿纸属于这篇，随它一起收
-        if (i == active && t.isBoard) board.close()
+        t.boardCtl?.close()   // 背景里留着的那份也一起放掉
+        t.boardCtl = null
         if (i == active && t.isExercise) {
             exercise.close()
             exercise.screen.view.visibility = View.GONE
@@ -3532,6 +3595,41 @@ class ReaderActivity : Activity() {
 
     // ---------- 进度落库 ----------
 
+    /**
+     * 内存审计打点（2026-11-28，logcat `UniReader/Mem`）：App 自己申请的内存 + 每个标签手上的大头。
+     * 页图 / 分块位图的像素都算在「原生」里；几何缓存是系统路径对象，只能数条数。
+     */
+    private fun logMem(reason: String) {
+        val nat = android.os.Debug.getNativeHeapAllocatedSize() / 1048576
+        val rt = Runtime.getRuntime()
+        val java = (rt.totalMemory() - rt.freeMemory()) / 1048576
+        val sb = StringBuilder("【$reason】原生 ${nat}MB · Java ${java}MB · 标签 ${tabs.size} 个")
+        for ((i, t) in tabs.withIndex()) {
+            val mark = if (i == active) "▶" else " "
+            val kind = when { t.isBoard -> "画板"; t.isExercise -> "习题"; t.isMarkdown -> "笔记"; t.isWeb -> "网页"; else -> "PDF" }
+            sb.append("\n  $mark${i + 1} $kind《${t.title.take(12)}》")
+            val c = t.canvas
+            val p = t.pdf
+            val bc = t.boardCtl
+            when {
+                c != null || p != null -> sb.append(" ${p?.memStats() ?: "-"} · ${c?.memStats() ?: "-"}")
+                bc != null && bc.board?.id == t.boardId -> sb.append(if (bc.parked) " 背景 " else " 前台 ").append(bc.canvas.memStats())
+                t.isBoard || (!t.isExercise && !t.isMarkdown && !t.isWeb) -> sb.append(" 未装载")
+            }
+        }
+        if (exScratch.board != null) sb.append("\n  题目草稿纸 ${exScratch.canvas.memStats()}")
+        if (scratch.isOpen) sb.append("\n  草稿纸 ${scratch.canvas.memStats()}")
+        Log.i("UniReader/Mem", sb.toString())
+    }
+
+    /** 每 30 秒记一次内存账（审计期间；只写日志） */
+    private val memTicker = object : Runnable {
+        override fun run() {
+            logMem("定时")
+            handler.postDelayed(this, 30_000L)
+        }
+    }
+
     private val saver = object : Runnable {
         override fun run() {
             curTab()?.let { saveProgress(it) }
@@ -3581,7 +3679,7 @@ class ReaderActivity : Activity() {
         // 顶栏切的夜间、环形盘/切笔键换的笔——都在这一刻存下来（面板改的已经即时存过了）
         toolCanvas()?.let { ToolPrefs.save(this, it) }
         exScratch.flushViewportSave()
-        board.flushViewportSave()   // 画板视口同理：节流中的那次立即写一次，没开画板时空操作
+        curTab()?.boardCtl?.flushViewportSave()   // 画板视口同理（背景里的那几份切走时已经写过）：节流中的那次立即写一次，没开画板时空操作
         md.flush()                  // Markdown 笔记：没存的输入立即写盘（同 Mac「App 退出」那条）
         backupNow(force = false)    // 退到后台也备份一次（节流 30 分钟；同 Mac「退出前」那条）
         if (onServer) workspace?.let { ServerSync.pushNow(it) }   // 服务器工作区：退到后台推一次（进程随时可能被杀）
@@ -3608,6 +3706,21 @@ class ReaderActivity : Activity() {
             if (level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN || bg) t.pdf?.setForeground(false)
             if (bg && level >= ComponentCallbacks2.TRIM_MEMORY_COMPLETE) t.canvas?.trimImages()
         }
+        // 2026-11-28 内存审计：原先只管 PDF 标签。系统吃紧时搜索模型（约 1GB）、搜索缓存、画板、习题 / 参考窗那两份 PDF 一起让
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+            com.xvan.unireader.local.search.QueryEmbedder.unload()
+            com.xvan.unireader.local.search.WorkspaceSearch.dropMemory()
+            com.xvan.unireader.local.search.SemanticVectors.dropMemory()
+            exercise.trimMemory()
+            refSource?.setForeground(false)
+        }
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
+            cur?.boardCtl?.canvas?.trimForBackground()   // 界面看不见了：眼前这块画板也只留视口那几块
+        }
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_COMPLETE) {
+            // 快被系统杀了：背景里留着的画板整份放掉（视口已落库，切回去是一次普通的打开）
+            for (t in tabs) if (t !== cur) t.boardCtl?.let { bc -> bc.close(); t.boardCtl = null }
+        }
         Log.i(TAG, "系统要内存 level=$level：活着的标签页 ${tabs.count { it.pdf != null }} 篇已让出额度")
     }
 
@@ -3626,7 +3739,7 @@ class ReaderActivity : Activity() {
                     if (i >= 0) closeTab(i)
                     if (isFinishing) return@refreshBoards
                 }
-                board.board?.let { cur -> board.applyExternal(libBoards.firstOrNull { it.id == cur.id }) }
+                applyExternalBoards()
             }
         }
     }
@@ -3679,6 +3792,7 @@ class ReaderActivity : Activity() {
         // 收尾不在主线程：进度排进队列、关库（含 wal_checkpoint(TRUNCATE)）排在队尾由队列自己做，
         // Pdfium 那半边甩给 Bg（§9.5——慢卷上这几步会卡住整个返回动画）
         closeWorkspace()
+        webPage.destroy()   // WebView 握着界面的引用（2026-11-28 内存审计）；放在关工作区之后，那边还要用它
         super.onDestroy()
     }
 }

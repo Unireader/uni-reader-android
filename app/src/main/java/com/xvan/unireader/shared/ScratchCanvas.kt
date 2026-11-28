@@ -593,6 +593,10 @@ class ScratchCanvas @JvmOverloads constructor(
         } else if (byId != null) {
             removed = byId.first
             added = byId.second
+            // 内容一模一样的沿用旧对象（2026-11-28 内存审计）：库回读每次都是新对象，不换回去的话撤销栈里每份快照
+            // 各拽着一整代笔迹（大画板一代约 11MB，40 步）；几何缓存、包围盒缓存也都按旧对象认得
+            val reuse = byId.third
+            if (reuse.isNotEmpty()) for (i in next.indices) reuse[next[i]]?.let { next[i] = it }
         } else {
             val before = HashSet<Stroke>(strokes)
             val after = HashSet<Stroke>(next)
@@ -628,7 +632,7 @@ class ScratchCanvas @JvmOverloads constructor(
      * 空 id（模式2 的旧消息）或重复 id（擦除切出的几段沿用原 id，落库前画布上就有好几条同 id）的那几条
      * 单独按内容比（条数少）；全都是这种才返回 null 走老路。
      */
-    private fun diffById(old: List<Stroke>, next: List<Stroke>): Pair<List<Stroke>, List<Stroke>>? {
+    private fun diffById(old: List<Stroke>, next: List<Stroke>): Triple<List<Stroke>, List<Stroke>, java.util.IdentityHashMap<Stroke, Stroke>>? {
         val count = HashMap<String, Int>((old.size + next.size) * 2)
         for (st in old) count[st.id] = (count[st.id] ?: 0) + 1
         val nextCount = HashMap<String, Int>(next.size * 2)
@@ -648,10 +652,12 @@ class ScratchCanvas @JvmOverloads constructor(
             if (n == null || !sameStroke(st, n)) removed.add(st)
         }
         val added = ArrayList<Stroke>()
+        val reuse = java.util.IdentityHashMap<Stroke, Stroke>()
         for (st in next) {
             if (!unique(st.id)) continue
             val o = oldById[st.id]
             if (o == null || !sameStroke(o, st)) added.add(st)
+            else if (o !== st && o == st) reuse[st] = o   // 整条逐点相同才沿用（抽样相同不算）
         }
         // 剩下的少数几条按内容比
         if (oldOther.isNotEmpty() || nextOther.isNotEmpty()) {
@@ -660,7 +666,7 @@ class ScratchCanvas @JvmOverloads constructor(
             for (st in oldOther) if (st !in after) removed.add(st)
             for (st in nextOther) if (st !in before) added.add(st)
         }
-        return removed to added
+        return Triple(removed, added, reuse)
     }
 
     private fun sameStroke(a: Stroke, b: Stroke): Boolean {
@@ -864,6 +870,40 @@ class ScratchCanvas @JvmOverloads constructor(
 
     private fun viewWdp() = width / density
     private fun viewHdp() = height / density
+
+    /** 内存审计打点：笔迹条数 / 点数 + 分块位图 + 几何缓存 */
+    fun memStats(): String {
+        var pts = 0L
+        for (s in strokes) pts += s.pts.size
+        return "笔迹 ${strokes.size} 条 ${pts / 1000}k 点 · ${tiles.memStats()} · 画布几何 ${ink.cacheSize} 条"
+    }
+
+    /** 画板标签退到背景：分块位图只留视口里那几块（[ScratchTiles.trimToVisible]） */
+    fun trimForBackground() {
+        tiles.trimToVisible()
+        ink.clearCache()
+        trimPicBmps(0)   // 只留视口里的图
+    }
+
+    /**
+     * 不再显示这一篇了（画板标签关掉 / 保活名额让出 / 草稿纸关上）：笔迹、分块位图、几何缓存、图片、页面底图全放掉。
+     * 下次打开照常 [openSession] + 宿主重新给数据。
+     */
+    fun releaseAll() {
+        clearLasso()
+        strokes.clear()
+        tiles.reset()
+        tiles.trimToVisible()   // 出图线程的几何缓存（reset 不管它们）
+        strokesEpoch++
+        strokeBoundsOk = false
+        miniSkelOk = false
+        clearLive()
+        ink.clearCache()
+        picBmps.clear()
+        picPending.clear()
+        pageUnderBmp = null
+        pageReqW = 0
+    }
 
     override fun onDetachedFromWindow() {
         super.onDetachedFromWindow()
@@ -2194,7 +2234,27 @@ class ScratchCanvas @JvmOverloads constructor(
      * （免得看起来像图丢了）；视口外的整张跳过，也不去取。
      */
     private fun drawPics(c: Canvas) {
+        picVisible.clear()
         for (p in pics) drawOnePic(c, p)
+        trimPicBmps(PIC_BUDGET)
+    }
+
+    /** 这一帧画到的图（视口里的），[trimPicBmps] 不放它们 */
+    private val picVisible = HashSet<String>()
+
+    /** 取到的图超过 [budget] 字节就放掉视口外的（2026-11-28 内存审计：原先看过的图一直留着，一张最大 16MB） */
+    private fun trimPicBmps(budget: Long) {
+        if (picBmps.isEmpty()) return
+        var total = 0L
+        for (b in picBmps.values) total += b.allocationByteCount
+        if (total <= budget) return
+        val it = picBmps.entries.iterator()
+        while (it.hasNext() && total > budget) {
+            val e = it.next()
+            if (e.key in picVisible) continue
+            total -= e.value.allocationByteCount
+            it.remove()
+        }
     }
 
     private fun drawOnePic(c: Canvas, p: BoardPic) {
@@ -2204,6 +2264,7 @@ class ScratchCanvas @JvmOverloads constructor(
         val right = left + p.w * z * density
         val bottom = top + p.h * z * density
         if (right < 0 || bottom < 0 || left > width || top > height) return
+        picVisible.add(p.key)
         val bmp = picBmps[p.key]
         if (bmp != null && !bmp.isRecycled) {
             pageDst.set(left, top, right, bottom)
@@ -2607,6 +2668,8 @@ class ScratchCanvas @JvmOverloads constructor(
 
         /** 画板图片解码的长边上限（px）：照片原图动辄 4000px+，整张解进内存就是几十 MB 一张 */
         const val PIC_MAX_SIDE = 2048
+        /** 取到的图片位图总量上限（超了放掉视口外的；视口里的不论多大都留着） */
+        const val PIC_BUDGET = 96L * 1024 * 1024
 
         /**
          * 画板图片解码（两模式共用：模式1 读本机文件、模式2 读 HTTP 回来的字节）。

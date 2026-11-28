@@ -105,6 +105,9 @@ object SemanticVectors {
 
     private fun bump(wid: String) { gens.merge(wid, 1L, Long::plus) }
 
+    /** 系统要内存 / 换工作区：内存里那份向量放掉（下次搜索按文件重读） */
+    fun dropMemory() { memCache.clear() }
+
     /** 这个工作区的全部向量（只认 [Semantic.MODEL_ID]）。没有缓存文件 = 空。后台线程调 */
     fun vectors(ctx: Context, wid: String): Loaded {
         val gen = gens[wid] ?: 0L

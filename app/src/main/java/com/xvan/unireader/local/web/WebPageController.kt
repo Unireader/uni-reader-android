@@ -143,13 +143,19 @@ class WebPageController(private val a: Activity) {
     fun bind(q: StoreQueue?, dir: File?) {
         queue = q
         ws = dir
-        if (q == null) close()
+        if (q == null) {
+            close()
+            // 关工作区：页面整个换成空白（2026-11-28 内存审计：原先课件的页面、脚本一直留在内存里跑）
+            current = null
+            web.loadUrl("about:blank")
+        }
     }
 
     /** 打开一份网页（同一份再开 = 只刷新标题；清单变了重新载入）。 */
     fun open(id: String, path: String? = null) {
         val q = queue ?: return
         view.visibility = View.VISIBLE
+        web.onResume()
         q.submit("读网页 $id", { s ->
             val w = s.webDoc(id)
             if (w != null && path == null) s.touchWebDocOpened(id)
@@ -220,6 +226,14 @@ class WebPageController(private val a: Activity) {
     fun close() {
         current?.let { w -> web.url?.let { u -> pathOf(Uri.parse(u))?.let { prefs().edit().putString(w.id.uppercase(Locale.ROOT), it).apply() } } }
         view.visibility = View.GONE
+        web.onPause()   // 切走：页面里的动画 / 媒体 / 定时器停下（DOM 留着，切回来接着用）
+    }
+
+    /** 界面销毁时调：WebView 握着界面的引用，不销毁就一直放不掉 */
+    fun destroy() {
+        web.stopLoading()
+        (web.parent as? android.view.ViewGroup)?.removeView(web)
+        web.destroy()
     }
 
     /** 宿主的返回键：网页里能退就退。 */

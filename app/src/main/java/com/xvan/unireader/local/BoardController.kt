@@ -285,9 +285,53 @@ class BoardController(
         })
     }
 
-    /** 收起（切到别的标签页 / 关掉画板标签）。离开前把节流中的视口立即写一次，别等 0.6s */
+    /** 退到背景中（[park] 过、还没 [resume]）：画布藏着，这一篇的数据、视口、撤销栈都还在 */
+    var parked = false
+        private set
+
+    /** 退到背景期间别处改了这一篇（服务器拉到的改动）：切回来补读一遍 */
+    private var staleWhileParked = false
+
+    /**
+     * 切到别的标签页（2026-11-28 起切标签不销毁，宿主最多留 3 份）：只藏起来，笔迹 / 图片 / 页 / 视口 / 撤销栈原样留着，
+     * 分块位图只留视口里那几块（[ScratchCanvas.trimForBackground]）。在飞的写库照常收尾（回调核对的是 [board]，仍是这一篇）。
+     */
+    fun park() {
+        if (board == null || parked) return
+        flushViewportSave()
+        parked = true
+        canvas.visibility = View.GONE
+        barView.visibility = View.GONE
+        onBarShown?.invoke()
+        canvas.trimForBackground()
+    }
+
+    /** 切回来：直接显示（不读库），缺的块按需补画；退到背景期间别处改过就补读一遍。没开着 = false */
+    fun resume(): Boolean {
+        if (board == null) return false
+        parked = false
+        canvas.visibility = View.VISIBLE
+        barView.visibility = View.VISIBLE
+        onBarShown?.invoke()
+        updateBar()
+        if (staleWhileParked) {
+            staleWhileParked = false
+            Log.i(TAG, "画板 ${board?.id?.take(8)} 退到背景期间别处改过：补读")
+            reloadFromRemote()
+        }
+        return true
+    }
+
+    /** 宿主：别处改了画板、而这一篇此刻在背景里 → 记下，切回来再读（[resume]） */
+    fun markStale() {
+        if (board != null) staleWhileParked = true
+    }
+
+    /** 收起并放掉这一篇（关掉画板标签 / 保活名额让给别的画板 / 关工作区）。离开前把节流中的视口立即写一次，别等 0.6s */
     fun close() {
         if (board == null) return
+        parked = false
+        staleWhileParked = false
         flushViewportSave()
         writesInFlight = 0
         staleDeferred = false
@@ -298,6 +342,11 @@ class BoardController(
         canvas.setPics(emptyList())
         canvas.setStrokes(emptyList())
         applyPages(BoardPageSet.NONE)
+        // 2026-11-28 内存审计：撤销栈（每步一份整表引用）与几何缓存原先要等下次打开别的画板才清
+        undoStack.clear()
+        redoStack.clear()
+        eraseBefore = null
+        canvas.releaseAll()
     }
 
     // ---------- 视口持久化（「记住上次滚动位置」，节流到停手 0.6s 后一次） ----------

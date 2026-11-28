@@ -877,10 +877,23 @@ open class PageCanvasView @JvmOverloads constructor(
     protected val images = HashMap<Int, Bitmap>()
     protected val requested = HashSet<Int>()
 
+    /** 退到背景中（[trimToVisible] 之后、[refreshImages] 之前）：迟到的页图只收视口里的 */
+    private var backgrounded = false
+
+    /** 第 [i] 页与视口（外扩 [extraTop] / [extraBot] 像素）相交 */
+    private fun pageNear(i: Int, extraTop: Float, extraBot: Float): Boolean =
+        i in 0 until pageCount && offY[i] + dispH[i] >= scrollY - extraTop && offY[i] <= scrollY + availH + extraBot
+
     protected fun ensureImages() {
         if (pageCount == 0 || !showPage) return
         val top = scrollY - availH
         val bot = scrollY + availH * 2
+        // 翻过去的页放掉（2026-11-28 内存审计：原先只增不减，翻一两百页能攒到几 GB；PdfSource 自己的缓存有上限，
+        // 但这里手上的引用让它的上限形同虚设）。放的范围比要的范围再宽一屏，来回小幅滚动不反复出图
+        if (images.isNotEmpty()) {
+            val it = images.keys.iterator()
+            while (it.hasNext()) if (!pageNear(it.next(), availH * 2, availH * 2)) it.remove()
+        }
         for (i in 0 until pageCount) {
             if (offY[i] + dispH[i] >= top && offY[i] <= bot && !images.containsKey(i) && requested.add(i)) {
                 val page = i
@@ -893,6 +906,7 @@ open class PageCanvasView @JvmOverloads constructor(
 
     fun setPageImage(i: Int, bmp: Bitmap?) {
         requested.remove(i)
+        if (backgrounded && !pageNear(i, 0f, 0f)) return   // 切走前发出的请求迟到了：背景里只留视口那几页
         if (bmp != null) {
             images[i] = bmp
             invalidate()
@@ -906,9 +920,28 @@ open class PageCanvasView @JvmOverloads constructor(
      * 就是几十 MB 挂着不还。缓存在 `PdfSource` 那边还留着一份缩小额度的，切回来多半是命中，
      * 所以这里清得起。在途请求不必管：结果回来照旧进 [setPageImage]，只是多渲了一页。
      */
+    /** 内存审计打点：视图手上的页图（与 PdfSource 缓存可能是同一张，不能相加）+ 几何缓存 */
+    fun memStats(): String {
+        var b = 0L
+        for (bm in images.values) b += bm.allocationByteCount
+        return "视图页图 ${images.size} 张 ${b / 1048576}MB · 几何 ${ink.cacheSize} 条"
+    }
+
     fun trimImages() {
+        backgrounded = true
         images.clear()
         requested.clear()
+    }
+
+    /**
+     * 标签页退到背景（2026-11-28 起切标签不销毁）：只留视口里那几页（切回来当场就有图），其余放掉；
+     * 之后迟到的页图也只收视口里的（[setPageImage]）。切回来 [refreshImages] 补齐上下预取的那几页。
+     */
+    fun trimToVisible() {
+        backgrounded = true
+        requested.clear()
+        val it = images.keys.iterator()
+        while (it.hasNext()) if (!pageNear(it.next(), 0f, 0f)) it.remove()
     }
 
     /**
@@ -919,6 +952,7 @@ open class PageCanvasView @JvmOverloads constructor(
      * 表现是"切回这个标签页只剩白底和笔迹"。
      */
     fun refreshImages() {
+        backgrounded = false
         ensureImages()
         invalidate()
     }

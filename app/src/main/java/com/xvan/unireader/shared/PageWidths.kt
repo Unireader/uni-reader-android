@@ -75,6 +75,16 @@ object PageWidths {
         return want.coerceIn(64L * MB, 384L * MB).toInt()
     }
 
+    /**
+     * 模式1 前台文档的额度上限（2026-11-28 内存审计）：Pad 6 上一页图 7~25MB，384MB 能攒 50 页，
+     * 系统还给每张画过的页图在显卡里留一份，快速翻页时整个进程到 1.9GB。本机出图一页约 0.1 秒，留十几页够往回翻。
+     * 模式2 不受它管（页图要走网络取，多留划算）。
+     */
+    const val LOCAL_CACHE_MAX = 160 * 1024 * 1024
+
+    /** 习题页 / 参考窗那两份 PDF 的额度：只显示一两页，不用跟着阅读区的大额度 */
+    const val SIDE_CACHE_BYTES = 64 * 1024 * 1024
+
     /** 低内存设备（`isLowRamDevice`）的额度：只求当前这一屏不闪白 */
     const val LOW_RAM_CACHE_BYTES = 64 * 1024 * 1024
 

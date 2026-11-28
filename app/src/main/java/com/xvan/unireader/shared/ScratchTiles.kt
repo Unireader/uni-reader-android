@@ -218,7 +218,10 @@ internal class ScratchTiles(
             direct(c, null)
             return
         }
-        if (!pinching) prefetch(i0 - 1, i1 + 1, j0 - 1, j1 + 1, (i0 + i1) / 2f, (j0 + j1) / 2f)
+        if (!pinching) {
+            lastVis[0] = i0; lastVis[1] = i1; lastVis[2] = j0; lastVis[3] = j1; lastVisZk = zk
+            prefetch(i0 - 1, i1 + 1, j0 - 1, j1 + 1, (i0 + i1) / 2f, (j0 + j1) / 2f)
+        }
 
         var anyShown = false
         for (i in i0..i1) for (j in j0..j1) if (cur[key(i, j)]?.shown == true) { anyShown = true; break }
@@ -260,6 +263,18 @@ internal class ScratchTiles(
     /** 这一帧视口里的块数 / 其中还没出图的块数 */
     var frameTiles = 0
     var frameMissing = 0
+
+    /** 内存审计打点：`块 当前套/旧套（有图的字节）· 几何缓存条数（出图线程空闲那几份 + 主线程那份）` */
+    fun memStats(): String {
+        var bytes = 0L
+        var withBmp = 0
+        for (m in arrayOf(cur, old)) for (t in m.values) t.bmp?.let { bytes += it.allocationByteCount; withBmp++ }
+        val idle = ArrayList<InkRenderer>()
+        inks.drainTo(idle)
+        var geo = paintInk.cacheSize
+        for (r in idle) { geo += r.cacheSize; inks.put(r) }
+        return "块 ${cur.size}+${old.size}（有图 $withBmp 块 ${bytes / MB}MB）· 几何 $geo 条"
+    }
 
     /** 当前缓存的块数（含旧缩放那套） */
     fun tileCount(): Int = cur.size + old.size
@@ -432,6 +447,36 @@ internal class ScratchTiles(
         for (t in m.values) { t.dropped = true; t.bmp = null }
     }
 
+    /** 最近一次（非捏合）绘制时视口压到的块范围 `[i0, i1, j0, j1]`，及当时那套块的缩放 */
+    private val lastVis = IntArray(4)
+    private var lastVisZk = 0f
+
+    /**
+     * 画板标签退到背景（2026-11-28，切标签不销毁）：只留视口里那几块（切回来当场就有图），
+     * 旧缩放那套、视口外的块、排着队的任务、出图线程的几何缓存全放掉；切回来缺的块照常按需补画。
+     */
+    fun trimToVisible() {
+        release()
+        dropAll(old); old = HashMap(); oldZk = 0f
+        snap = null
+        if (lastVisZk != zk || zk <= 0f) {
+            dropAll(cur); cur = HashMap()
+        } else {
+            val it = cur.values.iterator()
+            while (it.hasNext()) {
+                val t = it.next()
+                if (t.i < lastVis[0] || t.i > lastVis[1] || t.j < lastVis[2] || t.j > lastVis[3]) {
+                    t.dropped = true; t.bmp = null; it.remove()
+                }
+            }
+        }
+        // 正在干活的那几份拿不到（它们画完自己还回来），只清空闲的
+        val idle = ArrayList<InkRenderer>()
+        inks.drainTo(idle)
+        for (r in idle) { r.clearCache(); inks.put(r) }
+        paintInk.clearCache()
+    }
+
     /** 视图离开窗口：还没开始画的任务作废（回来时按需重排）；线程空闲 2 秒自己退出 */
     fun release() {
         pool.queue.clear()
@@ -444,6 +489,7 @@ internal class ScratchTiles(
     companion object {
         /** 块边长（px）：一块 1MB；平板横屏一屏 6×4 块左右 */
         const val T = 512
+        private const val MB = 1024 * 1024
         /** 当前缩放那套最多留几块（超了淘汰视口外一圈以外的） */
         const val MAX_TILES = 96
         /** 视口里超过这么多块（捏合缩得很小）就不贴块、直接画 */

@@ -125,6 +125,9 @@ class InkRenderer(private val density: Float) {
         cache.clear()
     }
 
+    /** 几何缓存里有几条（内存审计打点用） */
+    val cacheSize: Int get() = cache.size
+
     /**
      * 画一条**已成形**的笔迹（静态层，走几何缓存）。
      * `ox`/`oy` 是框选移动的乐观位移（页内归一化，默认 0）——数据本身不动，只在画的时候偏一下，

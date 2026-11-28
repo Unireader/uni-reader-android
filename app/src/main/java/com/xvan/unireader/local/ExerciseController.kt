@@ -68,6 +68,9 @@ class ExerciseController(private val a: Activity) : ExHost {
     var onOpenSource: (String, Int, Float) -> Unit = { _, _, _ -> }
     /** 「看原题」/「设置章节」要开的那本书（只留最近一本，同参考窗的做法）。 */
     private var src: PdfSource? = null
+
+    /** 系统要内存：题图那份 PDF 缓存缩到背景额度 */
+    fun trimMemory() { src?.setForeground(false) }
     private var srcDoc = ""
 
     fun bind(q: StoreQueue?, dir: File?) {
@@ -389,7 +392,7 @@ class ExerciseController(private val a: Activity) : ExHost {
             if (t == null) { fail(); return@submit }
             a.runInBackground(
                 what = "原题开 PDF ${t.first.name}",
-                work = { PdfSource(a.applicationContext, t.first, contentHash = t.second, align = t.third) },
+                work = { PdfSource(a.applicationContext, t.first, cacheBytes = com.xvan.unireader.shared.PageWidths.SIDE_CACHE_BYTES, contentHash = t.second, align = t.third) },
                 ok = { s ->
                     src?.let { old -> Bg.submit("关闭原题 PDF") { old.close() } }
                     src = s

@@ -249,6 +249,7 @@ class ScratchController(private val a: Activity) {
         Log.i(TAG, "关闭草稿纸 ${openPad?.id?.take(8)}")
         openPad = null
         canvas.visibility = View.GONE
+        canvas.releaseAll()   // 2026-11-28 内存审计：关上的纸原先连笔迹带分块位图一直留到下次打开
         barView.visibility = View.GONE
         onBarShown?.invoke()
         onOpenChanged?.invoke()
