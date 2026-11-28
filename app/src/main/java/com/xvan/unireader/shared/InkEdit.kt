@@ -37,6 +37,25 @@ object InkEdit {
      */
     fun splitStroke(s: Stroke, nx: Float, ny: Float, page: Int, r2: Float): List<Stroke> {
         if (s.page.toInt() != page) return listOf(s)
+        val pp = s.pts
+        if (pp is PackedPts) {
+            // 连续存的点集（`../docs/PACKED-POINTS-PLAN.md` 批 3）：同一判据，切出来的段也是 PackedPts（整块拷，不逐点建对象）
+            val out = ArrayList<Stroke>()
+            var start = 0
+            var anyHit = false
+            for (i in 0 until pp.size) {
+                val dx = pp.x(i) - nx
+                val dy = pp.y(i) - ny
+                if (dx * dx + dy * dy <= r2) {
+                    anyHit = true
+                    if (i > start) out.add(Stroke(s.page, s.pen, PackedPts.slice(pp, start, i), s.id, s.layerId, s.padId))
+                    start = i + 1
+                }
+            }
+            if (!anyHit) return listOf(s)
+            if (pp.size > start) out.add(Stroke(s.page, s.pen, PackedPts.slice(pp, start, pp.size), s.id, s.layerId, s.padId))
+            return out
+        }
         val out = ArrayList<Stroke>()
         var seg = ArrayList<Pt3>()
         var anyHit = false

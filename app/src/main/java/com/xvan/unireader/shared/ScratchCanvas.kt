@@ -1512,7 +1512,15 @@ class ScratchCanvas @JvmOverloads constructor(
                 val s = strokes[i]
                 // 先按包围盒粗筛（盒子已缓存），离得远的整条不必逐点算
                 if (!near(s, cx, cy, r)) { i--; continue }
-                val hit = s.pts.any { val dx = it.x - cx; val dy = it.y - cy; dx * dx + dy * dy <= r2 }
+                val pp = s.pts
+                val hit = if (pp is PackedPts) {
+                    var h = false
+                    for (k in 0 until pp.size) {
+                        val dx = pp.x(k) - cx; val dy = pp.y(k) - cy
+                        if (dx * dx + dy * dy <= r2) { h = true; break }
+                    }
+                    h
+                } else pp.any { val dx = it.x - cx; val dy = it.y - cy; dx * dx + dy * dy <= r2 }
                 if (hit) { strokes.removeAt(i); removed.add(s) }
                 i--
             }
@@ -1638,6 +1646,21 @@ class ScratchCanvas @JvmOverloads constructor(
             val b = tiles.box(s)
             if (b[2] < px0 || b[0] > px1 || b[3] < py0 || b[1] > py1) continue
             tested++
+            val pp = s.pts
+            if (pp is PackedPts) {
+                var inPoly = false
+                for (k in 0 until pp.size) {
+                    val x = pp.x(k); val y = pp.y(k)
+                    if (x >= px0 && x <= px1 && y >= py0 && y <= py1 && InkEdit.pointInPolygon(x, y, poly)) { inPoly = true; break }
+                }
+                if (!inPoly) continue
+                hits.add(i)
+                for (k in 0 until pp.size) {
+                    val x = pp.x(k); val y = pp.y(k)
+                    x0 = min(x0, x); y0 = min(y0, y); x1 = max(x1, x); y1 = max(y1, y)
+                }
+                continue
+            }
             if (s.pts.none { it.x >= px0 && it.x <= px1 && it.y >= py0 && it.y <= py1 &&
                     InkEdit.pointInPolygon(it.x, it.y, poly) }) continue
             hits.add(i)
@@ -1829,11 +1852,11 @@ class ScratchCanvas @JvmOverloads constructor(
     }
 
     private fun movedStroke(s: Stroke, dx: Float, dy: Float): Stroke =
-        s.copy(pts = s.pts.map { Pt3(it.x + dx, it.y + dy, it.p) })
+        s.copy(pts = PackedPts.translated(s.pts, dx, dy))
 
     private fun scaledStroke(s: Stroke, ax: Float, ay: Float, sx: Float, sy: Float): Stroke =
         s.copy(
-            pts = s.pts.map { Pt3(ax + (it.x - ax) * sx, ay + (it.y - ay) * sy, it.p) },
+            pts = PackedPts.scaled(s.pts, ax, ay, sx, sy),
             pen = s.pen.copy(w = (s.pen.w * kotlin.math.sqrt(sx * sy)).coerceIn(0.5f, 40f)),
         )
 

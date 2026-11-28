@@ -63,6 +63,32 @@ class PackedPts(private val data: FloatArray) : AbstractList<Pt3>(), RandomAcces
     }
 
     companion object {
+        /** 平移（画布坐标不夹取，同 `ScratchCanvas.movedStroke` 原来的算法），结果是新的 [PackedPts] */
+        fun translated(pts: List<Pt3>, dx: Float, dy: Float): PackedPts {
+            val src = of(pts).data
+            val d = FloatArray(src.size)
+            var k = 0
+            while (k < d.size) { d[k] = src[k] + dx; d[k + 1] = src[k + 1] + dy; d[k + 2] = src[k + 2]; k += 3 }
+            return PackedPts(d)
+        }
+
+        /** 绕 (ax, ay) 按轴缩放 `(p − a) × s + a`（画布坐标不夹取，同 `ScratchCanvas.scaledStroke` 原来的算法） */
+        fun scaled(pts: List<Pt3>, ax: Float, ay: Float, sx: Float, sy: Float): PackedPts {
+            val src = of(pts).data
+            val d = FloatArray(src.size)
+            var k = 0
+            while (k < d.size) {
+                d[k] = ax + (src[k] - ax) * sx
+                d[k + 1] = ay + (src[k + 1] - ay) * sy
+                d[k + 2] = src[k + 2]
+                k += 3
+            }
+            return PackedPts(d)
+        }
+
+        /** 第 [from] 到 [to]（不含）个点另成一份 */
+        fun slice(pts: PackedPts, from: Int, to: Int): PackedPts = PackedPts(pts.data.copyOfRange(from * 3, to * 3))
+
         /** 普通点列表 → [PackedPts]（已是就原样返回） */
         fun of(pts: List<Pt3>): PackedPts {
             if (pts is PackedPts) return pts
