@@ -40,6 +40,8 @@ import com.xvan.unireader.shared.DocTabsBar
 import com.xvan.unireader.shared.LibItem
 import com.xvan.unireader.shared.PalmSettings
 import com.xvan.unireader.shared.PadPanels
+import com.xvan.unireader.shared.StylusGameMode
+import com.xvan.unireader.shared.StylusSideKeys
 import com.xvan.unireader.shared.ReaderDrawer
 import com.xvan.unireader.shared.RefWindow
 import com.xvan.unireader.shared.TocItem
@@ -299,11 +301,14 @@ class PadActivity : Activity(), MacClient.Callback, PadView.Listener {
 
     override fun onResume() {
         super.onResume()
+        StylusGameMode.enter(this)   // 笔侧键长按不被系统截走（要 adb 授过 WRITE_SECURE_SETTINGS）
         client?.connectNow()      // 回前台：断了立刻重连，不等退避计时器
         fetcher?.setForeground(true)   // 退后台时让出去的页图额度，回来复原
     }
 
     override fun onPause() {
+        sideKeys.reset()
+        StylusGameMode.leave(this)
         scratch.flushViewportSave()   // 画板位置别等 0.6s 节流：退到后台后进程随时可能被杀
         super.onPause()
     }
@@ -823,7 +828,19 @@ class PadActivity : Activity(), MacClient.Callback, PadView.Listener {
     private var lastHandledKeyDown = 0L
 
     /**
-     * 侧键：PageUp 切模式 / PageDown 切笔 / Esc 清框选（同网页 keydown）。
+     * 笔身侧键：单击 = 切模式（上）/ 切笔（下）；长按 = 工具选择窗（上）/ 笔选择窗（下）。
+     * 判定在 shared/StylusSideKeys（同模式1，`ANDROID-STANDALONE-PLAN.md §9.12`）；切模式 / 切笔照常同步给 Mac。
+     */
+    private val sideKeys = StylusSideKeys(
+        onShort = { code -> if (code == KeyEvent.KEYCODE_PAGE_UP) padView.cycleMode() else padView.cyclePen() },
+        onLong = { code ->
+            if (code == KeyEvent.KEYCODE_PAGE_UP) PadPanels.showToolPicker(this, padView)
+            else PadPanels.showPenPicker(this, padView)
+        },
+    )
+
+    /**
+     * 侧键 / 键盘快捷键。上 / 下键交给 [sideKeys]；Esc 清框选与键盘快捷键走下面老的判定（同网页 keydown）。
      *
      * **DOWN 与 UP 谁先到就认谁**，而不是只认 ACTION_DOWN——小米智能触控笔实测（真机日志）：
      * 书写期间按侧键，有些次数只有 `action=1(UP)` 到达应用，`DOWN` 被上游整个吞掉了
@@ -832,9 +849,17 @@ class PadActivity : Activity(), MacClient.Callback, PadView.Listener {
      * 齐的，所以丢在系统那一层，应用侧只能两边都认。
      */
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        val side = event.keyCode == KeyEvent.KEYCODE_PAGE_UP ||
-            event.keyCode == KeyEvent.KEYCODE_PAGE_DOWN ||
-            event.keyCode == KeyEvent.KEYCODE_ESCAPE
+        if (StylusSideKeys.isSideKey(event.keyCode)) {
+            val verdict = sideKeys.handle(event)
+            Log.i(
+                PageCanvasView.TAG,
+                "侧键 keyCode=${event.keyCode}(${KeyEvent.keyCodeToString(event.keyCode)}) " +
+                    "action=${event.action}(0=DOWN 1=UP) repeat=${event.repeatCount} " +
+                    "书写中=${padView.isPenDown()} → $verdict",
+            )
+            return true
+        }
+        val side = event.keyCode == KeyEvent.KEYCODE_ESCAPE
         // 键盘快捷键（硬件键盘，与 Mac/web 同约定）：e 橡皮来回切 / 1-9 直选笔 / n 笔记 / v 翻页 / l 框选。
         // 文本框焦点（连接设置/重命名）或带修饰键时一律放行，不抢输入。
         val shortcut = !event.isCtrlPressed && !event.isAltPressed && !event.isMetaPressed &&
@@ -857,8 +882,6 @@ class PadActivity : Activity(), MacClient.Callback, PadView.Listener {
         if (!fresh) return true
         lastHandledKeyDown = event.downTime
         when (event.keyCode) {
-            KeyEvent.KEYCODE_PAGE_UP -> padView.cycleMode()
-            KeyEvent.KEYCODE_PAGE_DOWN -> padView.cyclePen()
             KeyEvent.KEYCODE_ESCAPE -> padView.clearLasso()
             KeyEvent.KEYCODE_E -> padView.toggleEraser()
             KeyEvent.KEYCODE_N -> padView.setModeLocal(MODE_NOTE)

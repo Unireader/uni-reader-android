@@ -532,6 +532,11 @@ python3 tools/icons/gen.py --sheet   # 顺带出 tools/icons/sheet.png 对照大
   新加一种挡法要同时给它一个 `Guard` 项（文案 strings `guard_*`），别让手指「没反应又不说为什么」。
   🔴 **凡是把触点挡掉或作废（含笔在写时落下的手指、笔落下 / 靠近时作废手指手势），都要 `fingerGate.show`**，
   一直灰到手全部离屏（UP/CANCEL 里 `release` 放在判误触**之后**）。第一版漏了这几处，用户报「手掌放上去显示能动、实际不能动」。
+- **笔侧键长按（2026-11-29，`../docs/ANDROID-STANDALONE-PLAN.md §9.12`）**：小米系统（`MiuiStylusShortcutManager`）按住 380ms 截走 PageUp / PageDown，
+  只有 `Settings.Secure gb_boosting = 1` 不截 → `shared/StylusGameMode` 在阅读界面前台时置 1、离开改回（要 adb 授 `WRITE_SECURE_SETTINGS`，没授不做事）；
+  单击 / 长按判定 `shared/StylusSideKeys`（300ms，两模式共用），长按弹 `PadPanels.showToolPicker` / `showPenPicker`。
+  🔴 **别让用户把 App 加进「游戏加速」**：它会把触摸屏切成只认手指，笔在硬件层就没信号了；只改 `gb_boosting` 不影响笔。
+  代价：`gb_boosting = 1` 时系统写字防误触（`MiuiEventBlockerManager`）关闭。
 - **环形选笔盘的长按判据是「位移 + 速度」两道闸**（2026-08-28 用户报「很容易误触」）。
   只看「离落笔点的总位移」挡不住小字：写一个小字全程都在 14dp 半径里打转，停满 1s 盘就凭空弹出来。
   加了滑动窗口内的平均速度（写字必然在动、长按必然不动）。常量在 `PadConst.LP`，

@@ -56,6 +56,8 @@ import com.xvan.unireader.shared.NewBoardSheet
 import com.xvan.unireader.shared.PadConst
 import com.xvan.unireader.shared.PalmSettings
 import com.xvan.unireader.shared.PadPanels
+import com.xvan.unireader.shared.StylusGameMode
+import com.xvan.unireader.shared.StylusSideKeys
 import com.xvan.unireader.shared.PageCanvasView
 import com.xvan.unireader.shared.ReaderDrawer
 import com.xvan.unireader.shared.RefWindow
@@ -643,18 +645,44 @@ class ReaderActivity : Activity() {
      */
     private var lastHandledKeyDown = 0L
 
+    /** 笔身侧键：单击 = 切模式（上）/ 切笔（下）；长按 = 工具选择窗（上）/ 笔选择窗（下）。画板标签对它那份工具状态操作 */
+    private val sideKeys = StylusSideKeys(
+        onShort = { code ->
+            toolCanvas()?.let { c ->
+                if (code == KeyEvent.KEYCODE_PAGE_UP) c.cycleMode() else c.cyclePen()
+                refreshHud()
+            }
+        },
+        onLong = { code ->
+            toolCanvas()?.let { c ->
+                if (code == KeyEvent.KEYCODE_PAGE_UP) PadPanels.showToolPicker(this, c) { refreshHud() }
+                else PadPanels.showPenPicker(this, c) { refreshHud() }
+            }
+        },
+    )
+
     /**
-     * 笔身侧键：PageUp 切模式 / PageDown 切笔 / Esc 清框选——与模式2（`PadActivity.dispatchKeyEvent`）
-     * 同一套约定（`REQUIREMENTS.md §1.5`），判定逻辑也从那边照搬：
+     * 笔身侧键与键盘快捷键——与模式2（`PadActivity.dispatchKeyEvent`）同一套约定（`REQUIREMENTS.md §1.5`）。
+     * 上 / 下键的单击与长按交给 [sideKeys]（`ANDROID-STANDALONE-PLAN.md §9.12`）；Esc 清框选与键盘快捷键走下面老的判定：
      *
      * **DOWN 与 UP 谁先到就认谁**，而不是只认 ACTION_DOWN——小米智能触控笔实测（真机日志，
      * 见 `ANDROID-STANDALONE-PLAN.md §9.10`）：书写期间按侧键，有些次数只有 `action=1(UP)` 到达应用，
      * `DOWN` 被上游整个吞掉。只认 DOWN 的话那一次就静默失效，表现正是「按了没反应，要多按好几次」。
      */
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        val side = event.keyCode == KeyEvent.KEYCODE_PAGE_UP ||
-            event.keyCode == KeyEvent.KEYCODE_PAGE_DOWN ||
-            event.keyCode == KeyEvent.KEYCODE_ESCAPE
+        // 笔身上 / 下键：单击切模式 / 切笔，长按弹选择窗（判定在 shared/StylusSideKeys，同模式2）
+        if (StylusSideKeys.isSideKey(event.keyCode)) {
+            val verdict = sideKeys.handle(event)
+            Log.i(
+                PageCanvasView.TAG,
+                "侧键 keyCode=${event.keyCode}(${KeyEvent.keyCodeToString(event.keyCode)}) " +
+                    "action=${event.action}(0=DOWN 1=UP) repeat=${event.repeatCount} " +
+                    "书写中=${cur()?.isPenDown() == true} → $verdict " +
+                    "送达 ${android.os.SystemClock.uptimeMillis() - event.eventTime}ms",
+            )
+            return true
+        }
+        val side = event.keyCode == KeyEvent.KEYCODE_ESCAPE
         // 键盘快捷键（硬件键盘，与 Mac/web 同约定）：e 橡皮来回切 / 1-9 直选笔 / n 笔记 / v 翻页 / l 框选。
         // 文本框焦点（重命名/文字笔记编辑）或带修饰键时一律放行，不抢输入。
         val shortcut = !event.isCtrlPressed && !event.isAltPressed && !event.isMetaPressed &&
@@ -680,8 +708,6 @@ class ReaderActivity : Activity() {
         lastHandledKeyDown = event.downTime
         val canvas = toolCanvas() ?: return true   // 画板标签：切的是画板那份工具状态
         when (event.keyCode) {
-            KeyEvent.KEYCODE_PAGE_UP -> canvas.cycleMode()
-            KeyEvent.KEYCODE_PAGE_DOWN -> canvas.cyclePen()
             KeyEvent.KEYCODE_ESCAPE -> canvas.clearLasso()
             KeyEvent.KEYCODE_E -> canvas.toggleEraser()
             KeyEvent.KEYCODE_N -> canvas.setModeLocal(MODE_NOTE)
@@ -3675,6 +3701,8 @@ class ReaderActivity : Activity() {
 
     override fun onPause() {
         super.onPause()
+        sideKeys.reset()
+        StylusGameMode.leave(this)   // 改回 gb_boosting（只改自己设过的）
         ServerSync.removeListener(syncListener)
         // 切后台立刻落盘：进程随时可能被杀。背景标签页的进度在切走时已经存过了，这里只管当前这篇
         curTab()?.let { saveProgress(it) }
@@ -3728,6 +3756,7 @@ class ReaderActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        StylusGameMode.enter(this)   // 笔侧键长按不被系统截走（要 adb 授过 WRITE_SECURE_SETTINGS，没授予不做事）
         ServerSync.addListener(syncListener)
         syncListener()
         curTab()?.pdf?.setForeground(true)   // 退后台时让出去的额度，回来复原

@@ -153,6 +153,8 @@
     <string name="tools_h_lock">锁定水平滚动</string>
     <string name="tools_write_lock">书写锁定</string>
     <string name="tools_relative_ink">相对粗细</string>
+    <string name="side_key_tool_title">选择工具</string>
+    <string name="side_key_pen_title">选择笔</string>
     <string name="tools_layers">图层…</string>
     <string name="jump_back">后退</string>
     <string name="jump_forward">前进</string>

@@ -99,6 +99,8 @@ class Launcher : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // 上次阅读界面开着时进程被杀、gb_boosting 没改回：补改（不改回的话系统的笔键快捷方式和写字防误触一直关着）
+        com.xvan.unireader.shared.StylusGameMode.recover(this)
         buildUi()
     }
 

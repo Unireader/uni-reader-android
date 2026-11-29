@@ -16,6 +16,13 @@
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <uses-permission android:name="android.permission.REORDER_TASKS" />
 
+    <!-- 笔侧键长按（shared/StylusGameMode，ANDROID-STANDALONE-PLAN §9.12）：阅读界面在前台时把 Settings.Secure
+         gb_boosting 设成 1，小米系统才不截走按住 380ms 的 PageUp / PageDown。普通 App 拿不到，用户用 adb 授予一次：
+         adb shell pm grant com.xvan.unireader android.permission.WRITE_SECURE_SETTINGS
+         没授予 = 照旧（长按到不了 App）。 -->
+    <uses-permission android:name="android.permission.WRITE_SECURE_SETTINGS"
+        tools:ignore="ProtectedPermissions" />
+
     <!--
       模式1 独立版要直接打开任意路径下的 .unrd 工作区（含 U 盘/SD/同步目录），且用的是裸
       SQLiteDatabase（需要真实文件路径，SAF 的 tree Uri 给不了）→ 只能走全盘文件权限。

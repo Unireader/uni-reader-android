@@ -157,6 +157,8 @@
     <string name="tools_h_lock">Lock horizontal scrolling</string>
     <string name="tools_write_lock">Writing lock</string>
     <string name="tools_relative_ink">Relative ink width</string>
+    <string name="side_key_tool_title">Choose tool</string>
+    <string name="side_key_pen_title">Choose pen</string>
     <string name="tools_layers">Layers…</string>
     <string name="jump_back">Back</string>
     <string name="jump_forward">Forward</string>

@@ -194,6 +194,95 @@ object PadPanels {
         sheet.content(root).action("完成", primary = true).show()
     }
 
+    // ---------- 笔侧键长按：选工具 / 选笔（ANDROID-STANDALONE-PLAN §9.12） ----------
+
+    /**
+     * 上键长按：列出本端全部模式（笔记 / 擦除 / 翻页 / 框选 / 模式1 多一档选字），点一行切过去并关窗。
+     * 书写锁定时只有 笔记 / 擦除 能点（同 [PageCanvasView.setModeLocal] 的拦法）。
+     * [onPicked] 给宿主刷顶栏用；切模式本身走 `setModeLocal`，模式2 由它照常同步给 Mac。
+     */
+    fun showToolPicker(a: Activity, pad: PageCanvasView, onPicked: () -> Unit = {}) {
+        lateinit var dlg: android.app.AlertDialog
+        val root = LinearLayout(a).apply { orientation = LinearLayout.VERTICAL }
+        pad.modeList().forEachIndexed { m, name ->
+            val allowed = !pad.writingLocked || m == MODE_NOTE || m == MODE_ERASE
+            root.addView(
+                pickRow(a, active = m == pad.mode, enabled = allowed, text = name, icon = TopBar.modeIcon(m)) {
+                    dlg.dismiss()
+                    pad.setModeLocal(m)
+                    onPicked()
+                },
+            )
+        }
+        dlg = Sheet(a).title(a.getString(R.string.side_key_tool_title)).content(root).show()
+    }
+
+    /**
+     * 下键长按：列出全部笔（颜色 + 笔型 + 粗细），点一行选中并关窗。选笔即回笔记模式（同 [PageCanvasView.selectPen]）；
+     * 书写锁定时只有当前那支能点。
+     */
+    fun showPenPicker(a: Activity, pad: PageCanvasView, onPicked: () -> Unit = {}) {
+        lateinit var dlg: android.app.AlertDialog
+        val root = LinearLayout(a).apply { orientation = LinearLayout.VERTICAL }
+        pad.penList().forEachIndexed { i, pen ->
+            val allowed = !pad.writingLocked || i == pad.penIndex
+            val text = "${PadConst.brushLabel(brushName(pen.brush))}  ${pen.w.roundToInt()}"
+            root.addView(
+                pickRow(a, active = pad.mode == MODE_NOTE && i == pad.penIndex, enabled = allowed, text = text, swatchColor = penColor(pen)) {
+                    dlg.dismiss()
+                    pad.selectPen(i)
+                    onPicked()
+                },
+            )
+        }
+        dlg = Sheet(a).title(a.getString(R.string.side_key_pen_title)).content(root).show()
+    }
+
+    /** 选择窗的一行：左边图标或色点 + 文字；当前那项 accent 底（同顶栏开着的键），不能选的变淡、点了没反应 */
+    private fun pickRow(
+        a: Activity,
+        active: Boolean,
+        enabled: Boolean,
+        text: String,
+        icon: Int? = null,
+        swatchColor: Int? = null,
+        onClick: () -> Unit,
+    ): LinearLayout = LinearLayout(a).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        minimumHeight = a.dp(52)   // 笔尖点得准：比普通列表行高一点
+        setPadding(a.dp(14), a.dp(6), a.dp(14), a.dp(6))
+        val fg = if (active) Ui.accent(a) else Ui.onSurface(a)
+        val face = if (active) Ui.round(Ui.col(a, R.color.accent_container), Ui.RADIUS, a) else null
+        background = Ui.rippleOver(a, face, Ui.RADIUS, Ui.onSurface(a))
+        if (icon != null) {
+            addView(
+                ImageView(a).apply {
+                    setImageResource(icon)
+                    imageTintList = android.content.res.ColorStateList.valueOf(fg)
+                },
+                LinearLayout.LayoutParams(a.dp(22), a.dp(22)).apply { marginEnd = a.dp(14) },
+            )
+        }
+        if (swatchColor != null) {
+            addView(
+                swatch(a, swatchColor),
+                LinearLayout.LayoutParams(a.dp(18), a.dp(18)).apply {
+                    marginStart = a.dp(2)
+                    marginEnd = a.dp(16)
+                },
+            )
+        }
+        addView(label(a, text, 16f).apply { setTextColor(fg) })
+        if (enabled) {
+            isClickable = true
+            setOnClickListener { onClick() }
+        } else {
+            alpha = 0.4f
+        }
+        layoutParams = LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = a.dp(2) }
+    }
+
     /** 分段控件的一格（选中态由 [setSegActive] 切） */
     internal fun segButton(a: Activity, s: String, onClick: () -> Unit): TextView =
         TextView(a).apply {

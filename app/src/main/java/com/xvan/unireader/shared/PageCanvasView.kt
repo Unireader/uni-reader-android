@@ -469,6 +469,8 @@ open class PageCanvasView @JvmOverloads constructor(
     protected open val modeLabels: List<String> get() = PadConst.MODE_LABELS
 
     fun modeLabel(): String = modeLabels.getOrElse(mode) { "笔记" }
+    /** 本端能切到的全部模式（下标 = 模式号）；侧键长按的工具选择窗按它列 */
+    fun modeList(): List<String> = modeLabels
     fun penLabel(): String = PadConst.brushLabel(brushName(pens[penIndex].brush))
 
     protected fun curPenPreset() = pens[penIndex]
