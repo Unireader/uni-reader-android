@@ -535,8 +535,8 @@ python3 tools/icons/gen.py --sheet   # 顺带出 tools/icons/sheet.png 对照大
 - **笔侧键长按（2026-11-29，`../docs/ANDROID-STANDALONE-PLAN.md §9.12`）**：小米系统（`MiuiStylusShortcutManager`）按住 380ms 截走 PageUp / PageDown，
   只有 `Settings.Secure gb_boosting = 1` 不截 → `shared/StylusGameMode` 在阅读界面前台时置 1、离开改回（要 adb 授 `WRITE_SECURE_SETTINGS`，没授不做事）；
   单击 / 长按判定 `shared/StylusSideKeys`（300ms，两模式共用），长按弹 `PadPanels.showToolPicker` / `showPenPicker`。
-  模式1（2026-11-30 用户定）：单击**按下就切**（`onRevertShort`）；长按 = 倒计时环（`shared/HoldRingView`，画在笔悬停处，游戏模式开着 700ms、没开 300ms），走满先 `restoreTool` 退回再弹选择窗；
-  🔴 **笔压在屏幕上时侧键一律不认**（`ReaderActivity.dispatchTouchEvent` 记 `penOnScreen`；倒计时中笔落下 → 长按作废、已做的单击留着）。写字中途切工具接着写那版试过、用户否了。模式2 仍松手判单击。
+  两模式（2026-11-30 用户定，宿主接法共用 `shared/SideKeyGlue`）：单击**按下就切**（`onRevertShort`）；长按 = 倒计时环（`shared/HoldRingView`，画在笔悬停处，游戏模式开着 700ms、没开 300ms），走满先 `restoreTool` 退回再弹选择窗；
+  🔴 **笔压在屏幕上时侧键一律不认**（宿主 `dispatchTouchEvent` → `SideKeyGlue.onTouch` 记 `penOnScreen`；倒计时中笔落下 → 长按作废、已做的单击留着）。写字中途切工具接着写那版试过、用户否了。
   🔴 **别让用户把 App 加进「游戏加速」**：它会把触摸屏切成只认手指，笔在硬件层就没信号了；只改 `gb_boosting` 不影响笔。
   代价：`gb_boosting = 1` 时系统写字防误触（`MiuiEventBlockerManager`）关闭。
 - **环形选笔盘的长按判据是「位移 + 速度」两道闸**（2026-08-28 用户报「很容易误触」）。

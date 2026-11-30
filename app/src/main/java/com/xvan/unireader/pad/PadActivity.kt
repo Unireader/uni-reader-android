@@ -42,6 +42,7 @@ import com.xvan.unireader.shared.PalmSettings
 import com.xvan.unireader.shared.PadPanels
 import com.xvan.unireader.shared.StylusGameMode
 import com.xvan.unireader.shared.StylusSideKeys
+import com.xvan.unireader.shared.SideKeyGlue
 import com.xvan.unireader.shared.ReaderDrawer
 import com.xvan.unireader.shared.RefWindow
 import com.xvan.unireader.shared.TocItem
@@ -307,7 +308,7 @@ class PadActivity : Activity(), MacClient.Callback, PadView.Listener {
     }
 
     override fun onPause() {
-        sideKeys.reset()
+        sideKeys.keys.reset()
         StylusGameMode.leave(this)
         scratch.flushViewportSave()   // 画板位置别等 0.6s 节流：退到后台后进程随时可能被杀
         super.onPause()
@@ -770,6 +771,7 @@ class PadActivity : Activity(), MacClient.Callback, PadView.Listener {
             )
             // 抽屉加在最后 = 盖在最上层（含顶栏）：开着时下面的画布不该还能写字
             addView(drawer.view, FrameLayout.LayoutParams(-1, -1))
+            addView(sideKeys.ring, FrameLayout.LayoutParams(-1, -1))   // 侧键长按倒计时环：最上层、不吃触摸
         }
         // 可自由编组的工具栏（shared/Toolbox，与模式1 同一套、布局共用一份本机记录）：草稿纸 / 画板控制栏的每颗键
         // 也是工具。顶栏收起时并在里面的组跟着一起收
@@ -828,16 +830,33 @@ class PadActivity : Activity(), MacClient.Callback, PadView.Listener {
     private var lastHandledKeyDown = 0L
 
     /**
-     * 笔身侧键：单击 = 切模式（上）/ 切笔（下）；长按 = 工具选择窗（上）/ 笔选择窗（下）。
-     * 判定在 shared/StylusSideKeys（同模式1，`ANDROID-STANDALONE-PLAN.md §9.12`）；切模式 / 切笔照常同步给 Mac。
+     * 笔身侧键：单击 = 切模式（上）/ 切笔（下），按下就切；长按 = 倒计时环走满弹工具选择窗（上）/ 笔选择窗（下）；
+     * 笔压在屏幕上时不认。判定在 shared/StylusSideKeys + SideKeyGlue（同模式1，`ANDROID-STANDALONE-PLAN.md §9.12`）；
+     * 切模式 / 切笔 / 退回照常同步给 Mac。
      */
-    private val sideKeys = StylusSideKeys(
+    private val sideKeys = SideKeyGlue(
+        this,
         onShort = { code -> if (code == KeyEvent.KEYCODE_PAGE_UP) padView.cycleMode() else padView.cyclePen() },
         onLong = { code ->
             if (code == KeyEvent.KEYCODE_PAGE_UP) PadPanels.showToolPicker(this, padView)
             else PadPanels.showPenPicker(this, padView)
         },
+        snapshot = {
+            val m = padView.mode
+            val p = padView.penIndex
+            { padView.restoreTool(m, p) }
+        },
     )
+
+    override fun dispatchTouchEvent(ev: android.view.MotionEvent): Boolean {
+        sideKeys.onTouch(ev)
+        return super.dispatchTouchEvent(ev)
+    }
+
+    override fun dispatchGenericMotionEvent(ev: android.view.MotionEvent): Boolean {
+        sideKeys.onGeneric(ev)
+        return super.dispatchGenericMotionEvent(ev)
+    }
 
     /**
      * 侧键 / 键盘快捷键。上 / 下键交给 [sideKeys]；Esc 清框选与键盘快捷键走下面老的判定（同网页 keydown）。
@@ -850,12 +869,12 @@ class PadActivity : Activity(), MacClient.Callback, PadView.Listener {
      */
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         if (StylusSideKeys.isSideKey(event.keyCode)) {
-            val verdict = sideKeys.handle(event)
+            val verdict = sideKeys.keys.handle(event)
             Log.i(
                 PageCanvasView.TAG,
                 "侧键 keyCode=${event.keyCode}(${KeyEvent.keyCodeToString(event.keyCode)}) " +
                     "action=${event.action}(0=DOWN 1=UP) repeat=${event.repeatCount} " +
-                    "书写中=${padView.isPenDown()} → $verdict",
+                    "笔在纸上=${sideKeys.penOnScreen} → $verdict",
             )
             return true
         }
