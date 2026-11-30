@@ -542,6 +542,28 @@ open class PageCanvasView @JvmOverloads constructor(
         onHudChanged()
     }
 
+    /**
+     * 退回到之前的模式 + 笔（侧键单击在按下时就切了，按成长按要撤掉那一下，见 [StylusSideKeys]）。
+     * 不看书写锁定：退回的是刚才本来就在用的状态。
+     */
+    fun restoreTool(m: Int, pen: Int) {
+        if (m !in modeLabels.indices || pens.isEmpty()) return
+        val p = pen.coerceIn(0, pens.size - 1)
+        if (m == mode && p == penIndex) return
+        if (activePen) endPen()
+        if (mode == MODE_LASSO && m != MODE_LASSO) clearLasso()
+        if (mode == MODE_TEXT && m != MODE_TEXT) clearTextSelection()
+        val penChanged = p != penIndex
+        penIndex = p
+        mode = m
+        eraserRingAt = null
+        endHover()
+        if (penChanged) onPenSelected(penIndex)
+        onModeChanged(mode)
+        invalidate()
+        onHudChanged()
+    }
+
     fun toggleNoteMode() {
         noteMode = !noteMode
         onHudChanged()

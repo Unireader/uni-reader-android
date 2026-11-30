@@ -112,6 +112,9 @@ class ReaderActivity : Activity() {
         const val EXTRA_WORKSPACE = "workspace"
         const val EXTRA_DOC_ID = "docId"
 
+        /** 侧键长按倒计时（游戏模式开着时；没开只能用 StylusSideKeys.LONG_MS）。实测短按 1～140ms，误判过的一次按了 411ms */
+        const val SIDE_LONG_MS = 700L
+
         /** 进度落库节流：滚动上报是 16ms 一次，直接写库等于一秒几十次事务 */
         const val SAVE_INTERVAL_MS = 2000L
         /** 退出工作区：两次返回的最长间隔（ms） */
@@ -645,14 +648,69 @@ class ReaderActivity : Activity() {
      */
     private var lastHandledKeyDown = 0L
 
+    /** 笔此刻压在屏幕上（[dispatchTouchEvent] 维护）：侧键不认 */
+    private var penOnScreen = false
+    /** 笔最近一次悬停的位置（根视图坐标）与时刻：侧键倒计时环画在这里 */
+    private var hoverX = Float.NaN
+    private var hoverY = Float.NaN
+    private var hoverAt = 0L
+    private val holdRing by lazy { com.xvan.unireader.shared.HoldRingView(this) }
+
+    override fun dispatchTouchEvent(ev: android.view.MotionEvent): Boolean {
+        val m = ev.actionMasked
+        val i = ev.actionIndex
+        fun stylus(k: Int) = ev.getToolType(k).let {
+            it == android.view.MotionEvent.TOOL_TYPE_STYLUS || it == android.view.MotionEvent.TOOL_TYPE_ERASER
+        }
+        when (m) {
+            android.view.MotionEvent.ACTION_DOWN, android.view.MotionEvent.ACTION_POINTER_DOWN ->
+                if (stylus(i)) { penOnScreen = true; sideKeys.penTouched() }
+            android.view.MotionEvent.ACTION_POINTER_UP -> if (stylus(i)) penOnScreen = false
+            android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL -> penOnScreen = false
+        }
+        return super.dispatchTouchEvent(ev)
+    }
+
+    override fun dispatchGenericMotionEvent(ev: android.view.MotionEvent): Boolean {
+        if (ev.actionMasked == android.view.MotionEvent.ACTION_HOVER_MOVE ||
+            ev.actionMasked == android.view.MotionEvent.ACTION_HOVER_ENTER
+        ) {
+            val loc = IntArray(2).also { holdRing.getLocationInWindow(it) }
+            hoverX = ev.x - loc[0]; hoverY = ev.y - loc[1]
+            hoverAt = android.os.SystemClock.uptimeMillis()
+        }
+        return super.dispatchGenericMotionEvent(ev)
+    }
+
+    /** 侧键按下时切之前的那块画布与它的（模式, 笔），按成长按时退回去 */
+    private var sideKeyBefore: Pair<PageCanvasView, Pair<Int, Int>>? = null
+
     /** 笔身侧键：单击 = 切模式（上）/ 切笔（下）；长按 = 工具选择窗（上）/ 笔选择窗（下）。画板标签对它那份工具状态操作 */
     private val sideKeys = StylusSideKeys(
+        // 单击在**按下时**就切（写字中途也立刻换，笔还压着就用新工具接着写，见 PageCanvasView.endPenForSwitch）；
+        // 按成长按时 onRevertShort 退回按下前的模式 / 笔，再弹选择窗
         onShort = { code ->
             toolCanvas()?.let { c ->
+                sideKeyBefore = c to (c.mode to c.penIndex)
                 if (code == KeyEvent.KEYCODE_PAGE_UP) c.cycleMode() else c.cyclePen()
                 refreshHud()
             }
         },
+        onRevertShort = {
+            sideKeyBefore?.let { (c, st) -> c.restoreTool(st.first, st.second) }
+            sideKeyBefore = null
+            refreshHud()
+        },
+        // 长按 = 倒计时（进度环走满才弹选择窗，同落笔长按）。游戏模式开着系统不截，可以等久一点；
+        // 没开时系统 380ms 就截走，只能用老的 300ms
+        longMs = { if (StylusGameMode.isOn(this)) SIDE_LONG_MS else StylusSideKeys.LONG_MS },
+        // 笔压在屏幕上（任何一块画布、顶栏都算）侧键一律不认（2026-11-30 用户定）
+        isWriting = { penOnScreen },
+        onHoldStart = { _, down, lm ->
+            val fresh = android.os.SystemClock.uptimeMillis() - hoverAt < 400L
+            holdRing.start(if (fresh) hoverX else Float.NaN, if (fresh) hoverY else Float.NaN, down, lm / 4, lm)
+        },
+        onHoldEnd = { holdRing.stop() },
         onLong = { code ->
             toolCanvas()?.let { c ->
                 if (code == KeyEvent.KEYCODE_PAGE_UP) PadPanels.showToolPicker(this, c) { refreshHud() }
@@ -677,7 +735,7 @@ class ReaderActivity : Activity() {
                 PageCanvasView.TAG,
                 "侧键 keyCode=${event.keyCode}(${KeyEvent.keyCodeToString(event.keyCode)}) " +
                     "action=${event.action}(0=DOWN 1=UP) repeat=${event.repeatCount} " +
-                    "书写中=${cur()?.isPenDown() == true} → $verdict " +
+                    "笔在纸上=$penOnScreen → $verdict " +
                     "送达 ${android.os.SystemClock.uptimeMillis() - event.eventTime}ms",
             )
             return true
@@ -1057,6 +1115,7 @@ class ReaderActivity : Activity() {
             addView(agent.view, FrameLayout.LayoutParams(-1, -1))
             // 抽屉加在最后 = 盖在最上层（含 chrome 与全部浮层）：开着时下面一律不响应（同模式2）
             addView(drawer.view, FrameLayout.LayoutParams(-1, -1))
+            addView(holdRing, FrameLayout.LayoutParams(-1, -1))   // 侧键长按倒计时环：最上层、不吃触摸
         }
         // 可自由编组的工具栏（shared/Toolbox，两模式同一套、布局共用一份）：草稿纸与画板控制栏的每颗键也是工具，
         // 两边同名的键（适应内容、纸样…）在布局里是同一颗，此刻哪边开着就是哪边那份。

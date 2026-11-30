@@ -34,6 +34,9 @@ object StylusGameMode {
     fun granted(c: Context): Boolean =
         c.checkSelfPermission(Manifest.permission.WRITE_SECURE_SETTINGS) == PackageManager.PERMISSION_GRANTED
 
+    /** 游戏模式此刻开着（系统不截侧键长按）：侧键长按可以用更长的倒计时 */
+    fun isOn(c: Context): Boolean = try { read(c) == 1 } catch (_: Exception) { false }
+
     /** 阅读界面回到前台 */
     fun enter(c: Context) {
         if (!granted(c)) return
