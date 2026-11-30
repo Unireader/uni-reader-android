@@ -30,6 +30,8 @@ class AnimLayoutTest {
         "kit ipclass lang=zh", "kit ipaddr ip=172.16.37.200/20 lang=zh", "kit ipaddr ip=224.0.0.5 lang=en",
         "kit supernet nets=172.18.129.0/24,172.18.130.0/24,172.18.132.0/24,172.18.133.0/24 lang=zh", "kit subnet net=192.168.1.0/24 hosts=50 lang=zh",
         "kit lpm dst=192.168.1.37 routes=\"192.168.1.0/24 R1, 192.168.1.32/27 R2, 0.0.0.0/0 R3\" lang=en",
+        "kit avl insert=[50, 30, 40, 20, 10, 60, 70, 65] delete=[40, 10] lang=zh", "kit rbt insert=[10, 20, 30, 15, 25, 5, 1] lang=en",
+        "kit bst init=[50, 30, 70, 20, 40, 60, 80] insert=[35] delete=[50] lang=zh",
     )
 
     @Test

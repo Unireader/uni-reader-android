@@ -44,8 +44,12 @@ class AnimListState(val nodes: MutableList<AnimListNode>) {
     fun copy() = AnimListState(nodes.mapTo(ArrayList()) { it.copy() })
 }
 
-class AnimTreeNode(val id: Int, var value: String, var valueID: Int, var tone: AnimTone, val children: MutableList<Int?>) {
-    fun copy() = AnimTreeNode(id, value, valueID, tone, ArrayList(children))
+class AnimTreeNode(val id: Int, var value: String, var valueID: Int, var tone: AnimTone, val children: MutableList<Int?>,
+                   /** 结点右上角的小字（`label T[8] "-1"`：平衡因子、高度等）；空 = 不画。 */
+                   var label: String = "",
+                   /** 红黑树的颜色；null = 不着色。 */
+                   var color: AnimNodeColor? = null) {
+    fun copy() = AnimTreeNode(id, value, valueID, tone, ArrayList(children), label, color)
 }
 
 class AnimTreeState(val nodes: MutableMap<Int, AnimTreeNode> = HashMap(), var root: Int? = null) {
@@ -442,6 +446,8 @@ object AnimEngine {
                     is AnimAction.Remove -> fail(if (kinds[action.name] == null) "no element “${action.name}”" else "${action.name} does not support this action")
                     is AnimAction.Rotate -> fail(if (kinds[action.name] == null) "no element “${action.name}”" else "${action.name} does not support this action")
                     is AnimAction.Move -> fail(if (kinds[action.name] == null) "no element “${action.name}”" else "${action.name} does not support this action")
+                    is AnimAction.Splice -> fail(if (kinds[action.name] == null) "no element “${action.name}”" else "${action.name} does not support this action")
+                    is AnimAction.Color -> fail(if (kinds[action.target.name] == null) "no element “${action.target.name}”" else "color is for tree nodes")
                     is AnimAction.Link -> fail(if (kinds[action.from.name] == null) "no element “${action.from.name}”" else "link is for lists")
                     is AnimAction.Write -> fail(sheetMiss(action.target, kinds))
                     is AnimAction.Rule -> fail(sheetMiss(action.target, kinds))
@@ -735,6 +741,25 @@ object AnimEngine {
                     tree.setChild(y, across, x)
                     if (parent != null) tree.setChild(parent.first, parent.second, y) else tree.root = y
                 }
+                is AnimAction.Splice -> {
+                    val name = action.name
+                    val tree = state.trees[name]
+                    if (kinds[name] !is AnimElementKind.Tree || tree == null) throw AnimParseError("“$name” is not a tree")
+                    val x = tree.find(action.key) ?: throw AnimParseError("$name has no node ${action.key}")
+                    val kids = tree.nodes[x]!!.children.filterNotNull()
+                    if (kids.size > 1) throw AnimParseError("splice ${action.key}: it has two children (swap it with its successor first, or use remove for the whole subtree)")
+                    val parent = tree.parent(x)
+                    if (parent != null) tree.setChild(parent.first, parent.second, kids.firstOrNull()) else tree.root = kids.firstOrNull()
+                    tree.nodes.remove(x)
+                    dropPointers(listOf(x), name, state)
+                }
+                is AnimAction.Color -> {
+                    val t = action.target
+                    val tree = state.trees[t.name]
+                    if (kinds[t.name] !is AnimElementKind.Tree || tree == null) throw AnimParseError("color is for tree nodes; “${t.name}” is not a tree")
+                    val id = tree.find(t.key ?: "") ?: throw AnimParseError("${t.name} has no node ${t.key ?: ""}")
+                    tree.nodes[id]!!.color = action.color
+                }
                 is AnimAction.Move -> {
                     if (kinds[action.name] !is AnimElementKind.Pointer) return false
                     state.pointers[action.name] = action.target?.let { resolvePointer(it, state, kinds) }
@@ -771,6 +796,12 @@ object AnimEngine {
                 is AnimAction.Label -> {
                     val t = action.target
                     val bk = kinds[t.name]
+                    if (bk is AnimElementKind.Tree) {
+                        val tree = state.trees[t.name]
+                        val id = tree?.find(t.key ?: "") ?: throw AnimParseError("${t.name} has no node ${t.key ?: ""}")
+                        tree.nodes[id]!!.label = action.text
+                        return true
+                    }
                     if (bk is AnimElementKind.Bits) {
                         val b = state.bits[t.name] ?: return true
                         val rows = (bk.fields.sumOf { it.bits } + bk.width - 1) / bk.width

@@ -43,6 +43,8 @@
 
     <!-- 分步演示里「新出现」的状态色（Mac 用 systemOrange）：橙 -->
     <color name="anim_new">#FFC4620A</color>
+    <!-- 红黑树的黑结点（实心底，字白） -->
+    <color name="anim_node_black">#FF212121</color>
 
     <!-- Markdown 笔记的 callout（`> [!type]`）类型色：照 Obsidian 默认色板，同 Mac 引擎 QuoteSyntax.swift -->
     <color name="callout_blue">#FF086DDD</color>

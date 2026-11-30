@@ -34,6 +34,7 @@
     <color name="bar_outline">#33FFFFFF</color>
 
     <color name="anim_new">#FFF0883E</color>
+    <color name="anim_node_black">#FF525252</color>
 
     <!-- callout 类型色：蓝 / 紫在深色下用 Obsidian 的亮一档，其余同浅色 -->
     <color name="callout_blue">#FF027AFF</color>

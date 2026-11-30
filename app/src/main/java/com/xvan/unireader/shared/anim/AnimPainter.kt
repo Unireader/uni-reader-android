@@ -34,6 +34,8 @@ class AnimPalette(c: Context) {
     private val ink = Ui.onSurface(c)
     private val secondary = Ui.onVariant(c)
     private val background = Ui.surface(c)
+    private val nodeRed = Ui.col(c, R.color.danger)
+    private val nodeBlack = Ui.col(c, R.color.anim_node_black)
     private val base = mapOf(
         AnimTone.ACTIVE to Ui.accent(c),
         AnimTone.DONE to Ui.col(c, R.color.success),
@@ -48,6 +50,9 @@ class AnimPalette(c: Context) {
         AnimRole.Secondary -> secondary
         AnimRole.Grid -> alpha(ink, 0.32f)
         AnimRole.Background -> background
+        AnimRole.NodeRed -> nodeRed
+        AnimRole.NodeBlack -> nodeBlack
+        AnimRole.OnNode -> Color.WHITE
         is AnimRole.Fill -> when (role.tone) {
             AnimTone.NORMAL -> alpha(ink, 0.04f)
             AnimTone.MUTED -> alpha(ink, 0.06f)

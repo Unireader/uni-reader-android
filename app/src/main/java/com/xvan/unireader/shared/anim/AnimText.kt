@@ -90,6 +90,9 @@ enum class AnimLaneEventKind { DELIVER, DISCARD, BUFFER, NOTE }
 enum class AnimTimerOp { START, STOP, EXPIRE }
 enum class AnimSide(val raw: String) { LEFT("left"), RIGHT("right") }
 
+/** 红黑树结点的颜色（`color T[8] red|black`），与标色 `mark` 互不影响：颜色画成实心底，标色画成外圈。 */
+enum class AnimNodeColor(val raw: String) { RED("red"), BLACK("black") }
+
 sealed class AnimAction {
     data class Mark(val target: AnimTarget, val tone: AnimTone) : AnimAction()
     data class Unmark(val target: AnimTarget) : AnimAction()
@@ -111,6 +114,10 @@ sealed class AnimAction {
     data class Remove(val name: String, val key: String) : AnimAction()
     data class Link(val from: AnimTarget, val to: AnimTarget?) : AnimAction()
     data class Rotate(val name: String, val key: String, val side: AnimSide) : AnimAction()
+    /** 树：只删这一个结点（至多一个孩子），孩子顶上它的位置（二叉排序树删除用）。 */
+    data class Splice(val name: String, val key: String) : AnimAction()
+    /** 树：结点的颜色（红黑树）；null = 不着色。 */
+    data class Color(val target: AnimTarget, val color: AnimNodeColor?) : AnimAction()
     data class Move(val name: String, val target: AnimTarget?) : AnimAction()
     data class Write(val target: AnimTarget, val text: String) : AnimAction()
     data class Rule(val target: AnimTarget, val above: Boolean) : AnimAction()
@@ -224,7 +231,7 @@ object AnimText {
             if (sc.steps.isEmpty()) {
                 // 声明区
                 try {
-                    if (keyword in listOf("write", "rule", "arrow", "label", "mark", "unmark", "group")) {
+                    if (keyword in listOf("write", "rule", "arrow", "label", "mark", "unmark", "group", "color")) {
                         val action = parseAction(keyword, rest)
                         if (sc.setup.isEmpty()) sc.setup.add(AnimStepDecl("", lineNo))
                         sc.setup[0].actions.add(lineNo to action)
@@ -542,6 +549,19 @@ object AnimText {
                 if (rest.size != 3 || side == null) throw AnimParseError("usage: rotate TREE VALUE left|right")
                 return AnimAction.Rotate(rest[0], rest[1], side)
             }
+            "splice" -> {
+                if (rest.size != 2) throw AnimParseError("usage: splice TREE VALUE")
+                return AnimAction.Splice(rest[0], rest[1])
+            }
+            "color" -> {
+                if (rest.size != 2) throw AnimParseError("usage: color T[8] red|black|none")
+                val t = parseTarget(rest[0])
+                if (t.key == null) throw AnimParseError("color takes a tree node, like ${t.name}[8]")
+                val v = rest[1].lowercase()
+                if (v == "none") return AnimAction.Color(t, null)
+                val c = AnimNodeColor.entries.firstOrNull { it.raw == v } ?: throw AnimParseError("color is red, black or none")
+                return AnimAction.Color(t, c)
+            }
             "move" -> {
                 if (rest.size != 3 || rest[1] != "->") throw AnimParseError("usage: move POINTER -> A[3]  (or -> null)")
                 return AnimAction.Move(rest[0], if (rest[2].lowercase() == "null") null else parseTarget(rest[2]))
@@ -626,7 +646,7 @@ object AnimText {
                 }
                 return AnimAction.LaneEvent(rest[0], rest[1], kind, t)
             }
-            else -> throw AnimParseError("unknown action “$keyword” (mark, unmark, set, swap, push, pop, enqueue, dequeue, insert, remove, link, rotate, move, write, rule, arrow, label, group, say, send, slide, timer, deliver, discard, buffer, note)")
+            else -> throw AnimParseError("unknown action “$keyword” (mark, unmark, set, swap, push, pop, enqueue, dequeue, insert, remove, link, rotate, splice, color, move, write, rule, arrow, label, group, say, send, slide, timer, deliver, discard, buffer, note)")
         }
     }
 

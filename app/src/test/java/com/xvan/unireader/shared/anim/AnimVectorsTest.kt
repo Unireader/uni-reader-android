@@ -61,7 +61,9 @@ class AnimVectorsTest {
             val t = s.trees[name]!!
             fun ser(id: Int?): String {
                 val n = id?.let { t.nodes[it] } ?: return "_"
-                return "${n.value}:${n.tone.raw}(" + n.children.joinToString(" ") { ser(it) } + ")"
+                // 结点小字 / 颜色只在有时才写（老组的摘要不变）
+                val extra = (if (n.label.isEmpty()) "" else "[${n.label}]") + (n.color?.let { "!" + it.raw } ?: "")
+                return "${n.value}:${n.tone.raw}$extra(" + n.children.joinToString(" ") { ser(it) } + ")"
             }
             parts.add("tree:$name=" + ser(t.root))
         }

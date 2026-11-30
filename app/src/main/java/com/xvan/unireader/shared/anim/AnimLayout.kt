@@ -42,6 +42,10 @@ sealed class AnimRole {
     data class Fill(val tone: AnimTone) : AnimRole()
     data class Stroke(val tone: AnimTone) : AnimRole()
     data class TextC(val tone: AnimTone) : AnimRole()
+    /** 红黑树结点：红 / 黑的实心底，与底上的字（白）。 */
+    data object NodeRed : AnimRole()
+    data object NodeBlack : AnimRole()
+    data object OnNode : AnimRole()
 }
 
 enum class AnimAlign { LEFT, CENTER, RIGHT }
@@ -492,7 +496,7 @@ class AnimLayout(val run: AnimRun, val width: Float, private val m: AnimMeasure)
                     nameH + (if (pointed) 14f else 0f) + slots * treeSlotH(pointed) + 4
                 } else {
                     val depth = maxOf(states.maxOf { it.trees[e.name]?.depth ?: 0 }, 1)
-                    nameH + (depth - 1) * TREE_LEVEL + GRAPH_NODE + 10
+                    nameH + treeLabelPad(e.name, states) + (depth - 1) * TREE_LEVEL + GRAPH_NODE + 10
                 }
             }
             is AnimElementKind.Bits -> {
@@ -553,6 +557,10 @@ class AnimLayout(val run: AnimRun, val width: Float, private val m: AnimMeasure)
         return items
     }
 
+    /** 竖着长的树有结点小字（平衡因子等，画在结点右上角）时，顶上多留的高度（最上层的小字不压到名字）。 */
+    private fun treeLabelPad(name: String, states: List<AnimSceneState>): Float =
+        if (states.any { s -> s.trees[name]?.nodes?.values?.any { it.label.isNotEmpty() } == true }) 8f else 0f
+
     private fun treeItems(id: String, e: AnimElement, rect: ARect, state: AnimSceneState, tone: AnimTone,
                           anchors: MutableMap<AnimPointerTarget, AnimAnchor>): List<AnimItem> {
         val name = e.name
@@ -580,12 +588,13 @@ class AnimLayout(val run: AnimRun, val width: Float, private val m: AnimMeasure)
                 APoint(x, top + (ts.slot[nid]!! + 0.5f) * slotH)
             }
         } else {
+            val labelPad = treeLabelPad(name, run.states.flatten())
             val slotW = minOf(52f, area.w / slots)
             d = minOf(GRAPH_NODE, slotW - 4)
             val left = area.minX + (area.w - slots * slotW) / 2
             center = { nid ->
                 val l = if (dir == AnimDirection.DOWN) ts.level[nid]!! else depthMax - 1 - ts.level[nid]!!
-                APoint(left + (ts.slot[nid]!! + 0.5f) * slotW, rect.minY + d / 2 + 2 + l * TREE_LEVEL)
+                APoint(left + (ts.slot[nid]!! + 0.5f) * slotW, rect.minY + labelPad + d / 2 + 2 + l * TREE_LEVEL)
             }
         }
         for ((nid, n) in tree.nodes) {
@@ -608,8 +617,26 @@ class AnimLayout(val run: AnimRun, val width: Float, private val m: AnimMeasure)
             val c = center(nid)
             val r = ARect(c.x - d / 2, c.y - d / 2, d, d)
             val t = if (n.tone == AnimTone.NORMAL) tone else n.tone
-            items.add(AnimItem("$id.n$nid", AnimShape.Box(r, d / 2, AnimRole.Fill(t), AnimRole.Stroke(t), 1.2f, false)))
-            items.add(AnimItem("$id.v${n.valueID}", AnimShape.Text(n.value, r.inset(-6f, 0f), if (d < 26) AnimMetrics.SMALL else AnimMetrics.BODY, false, AnimRole.TextC(t), AnimAlign.CENTER, false)))
+            val color = n.color
+            if (color != null) {
+                // 红黑树：颜色是实心底；标色画成粗外圈（没标色时外圈同底色）
+                val solid = if (color == AnimNodeColor.RED) AnimRole.NodeRed else AnimRole.NodeBlack
+                val ring = if (t == AnimTone.NORMAL) (if (color == AnimNodeColor.RED) AnimRole.NodeRed else AnimRole.Stroke(AnimTone.NORMAL)) else AnimRole.Stroke(t)
+                items.add(AnimItem("$id.n$nid", AnimShape.Box(r, d / 2, solid, ring, if (t == AnimTone.NORMAL) 1.2f else 3f, false)))
+                items.add(AnimItem("$id.v${n.valueID}", AnimShape.Text(n.value, r.inset(-6f, 0f), if (d < 26) AnimMetrics.SMALL else AnimMetrics.BODY, true, AnimRole.OnNode, AnimAlign.CENTER, false)))
+            } else {
+                items.add(AnimItem("$id.n$nid", AnimShape.Box(r, d / 2, AnimRole.Fill(t), AnimRole.Stroke(t), 1.2f, false)))
+                items.add(AnimItem("$id.v${n.valueID}", AnimShape.Text(n.value, r.inset(-6f, 0f), if (d < 26) AnimMetrics.SMALL else AnimMetrics.BODY, false, AnimRole.TextC(t), AnimAlign.CENTER, false)))
+            }
+            if (n.label.isNotEmpty()) {
+                // 结点小字（平衡因子等）：竖着长画在右上角，横着长画在右下角；白底压住经过的边
+                val sz = measure(n.label, AnimMetrics.SMALL)
+                val w = ceil(sz.w) + 4
+                val h = ceil(sz.h) + 2
+                val cy = if (dir.horizontal) r.maxY - 1 else r.minY + 1
+                items.add(AnimItem("$id.l$nid", AnimShape.Text(n.label, ARect(r.maxX - 3, cy - h / 2, w, h), AnimMetrics.SMALL, true,
+                    if (n.tone == AnimTone.NORMAL) AnimRole.Ink else AnimRole.TextC(n.tone), AnimAlign.CENTER, true)))
+            }
             anchors[AnimPointerTarget.Node(name, nid)] = if (dir.horizontal) {
                 // 横着长时左右两边都有边：指针标签放在节点上方
                 AnimAnchor(APoint(c.x, r.minY - 1), APoint(c.x, r.minY - 14), true)
