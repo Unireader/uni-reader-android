@@ -74,7 +74,7 @@ object SyncClient {
         db.query("SELECT value FROM meta WHERE key=?", arrayOf(META_PULLED_REV)) { it.getString(0) }
             .firstOrNull()?.toLongOrNull() ?: 0L
 
-    // ---------- 补拉新认识的表（`../docs/WEB-DOC-PLAN.md §4.1`，同 Mac `SyncClient.catchUp`） ----------
+    // ---------- 补拉新认识的表（`../docs/WEB-DOC-PLAN.md §4`「补拉旧版跳过的这两张表」，同 Mac `SyncClient.catchUp`） ----------
 
     /** 客户端私有：已经补拉过的表（逗号分隔），不同步。 */
     const val META_CATCH_UP = "srv_catchup"
