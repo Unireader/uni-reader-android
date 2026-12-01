@@ -126,11 +126,11 @@ data class TextNote(
      * 图钉的落位靠它区分：选区注解的图钉要挪到选区**行末右侧**，压在选区起点上会遮住原文
      * （Mac `PageCellView.markerPos` 一直是这么画的，本端 2026-09-04 才跟上）。
      *
-     * 模式1 从库里读 `anchor_w`；**模式2 恒 0** —— 线上 `notes` 消息只发 anchor 的左上角
-     * （`../docs/PROTOCOL.md §4.3`），拿不到宽。那边的图钉照旧落锚点，与改之前一样。
+     * 模式1 从库里读 `anchor_w`；模式2 读 `notes` 消息的可选尾部（2026-12-01，`../docs/PROTOCOL.md §4.2`）——
+     * 老 Mac 不发尾部时恒 0，那边的图钉照旧落锚点。
      */
     val aw: Float = 0f,
-    /** 笔记类型 id（payload 的 `type_id`）。图钉底色/图标按它查；null/未知 = 通用暖黄 */
+    /** 笔记类型 id（payload 的 `type_id`；模式2 来自 `notes` 尾部）。图钉底色/图标按它查；null/未知 = 通用暖黄 */
     val typeId: String? = null,
     /**
      * 选区上的显式铺色（payload `color`，Mac `TextNote.color`，只取 rgb）；null = 按类型色 / 通用暖黄。

@@ -273,8 +273,12 @@ object WireCodec {
         data class ModeSel(val mode: Int) : Msg()
         /** Mac 的文档列表（following=true 时平板下拉显示「跟随 Mac」） */
         data class Docs(val following: Boolean, val selected: String, val list: List<DocEntry>) : Msg()
-        /** 文字笔记全量镜像（Mac 唯一真源，平板不落库） */
-        data class Notes(val list: List<TextNote>) : Msg()
+        /**
+         * 文字笔记全量镜像（Mac 唯一真源，平板不落库）。
+         * [types] = 列表里出现过的笔记类型 → 图钉的底色与图标（key 是**大写**的 type_id，同模式1 `setNoteTypes` 的口径）；
+         * 来自 2026-12-01 加的可选尾部，老 Mac 不发 = 空表（图钉一律通用暖黄）。
+         */
+        data class Notes(val list: List<TextNote>, val types: Map<String, NoteLook> = emptyMap()) : Msg()
         /** 图层表全量镜像（按下标对齐，active = 当前作画图层下标） */
         data class Layers(val active: Int, val list: List<Layer>) : Msg()
         /** 环形选笔盘状态镜像（Mac 唯一判定方，平板照画）；open=false 时其余字段无意义 */
@@ -800,6 +804,38 @@ object WireCodec {
         return com.xvan.unireader.shared.exercise.ExDeckView(scope, title, filter, index, done, right, cards, noFilter)
     }
 
+    /**
+     * `notes` 列表之后的可选尾部（2026-12-01，`../docs/PROTOCOL.md §4.2`）：
+     * `n ×( f32 aw, f32 ah, str typeId, u8 r, u8 g, u8 b, str icon )`，与列表同序。
+     * 放在整张列表之后（不是逐条追加），旧解码器只读 n 条、后面的字节不管，所以新 Mac 配旧平板照样能解。
+     * 老 Mac 不发 / 残缺 = 整段不认，列表照旧（`aw` 0、没有类型），不连累前面已经解出来的笔记。
+     * `ah` 本端暂时用不上（图钉只看 `aw` 区分选区注解），读过即丢。
+     */
+    private fun decodeNotesTail(r: Reader, list: List<TextNote>): Msg.Notes {
+        if (list.isEmpty() || r.remaining <= 0) return Msg.Notes(list)
+        val start = r.n
+        return try {
+            val out = ArrayList<TextNote>(list.size)
+            val types = HashMap<String, NoteLook>()
+            for (note in list) {
+                val aw = r.f32()
+                r.f32()   // ah
+                val typeId = r.str()
+                val cr = r.u8(); val cg = r.u8(); val cb = r.u8()
+                val icon = r.str()
+                if (typeId.isEmpty()) out.add(note.copy(aw = aw))
+                else {
+                    out.add(note.copy(aw = aw, typeId = typeId))
+                    types[typeId.uppercase()] = NoteLook(cr, cg, cb, icon)
+                }
+            }
+            Msg.Notes(out, types)
+        } catch (e: IndexOutOfBoundsException) {
+            r.n = start
+            Msg.Notes(list)
+        }
+    }
+
     // ---------- 解码（S→C）；未知 opcode / 坏帧返回 null，不崩 ----------
 
     fun decode(d: ByteArray): Msg? {
@@ -956,7 +992,7 @@ object WireCodec {
                         // 尾部 u8 = 展开方式（0=点击 1=悬停 2=始终），见 ../docs/PROTOCOL.md §4.2
                         list.add(TextNote(r.str(), r.u32(), r.f32(), r.f32(), r.str(), r.u8())); i++
                     }
-                    Msg.Notes(list)
+                    decodeNotesTail(r, list)
                 }
                 OP_LAYERS -> {
                     val active = r.u16()
@@ -1058,6 +1094,12 @@ object WireCodec {
         }
     }
 }
+
+/**
+ * 一种笔记类型在图钉上的样子（`notes` 尾部，Mac 已按它自己图钉的规则选好）：
+ * [r]/[g]/[b] 底色，[icon] Mac 的 SF Symbol 名（本端经 `NoteTypeIcons` 映射成 `ic_*`）。
+ */
+data class NoteLook(val r: Int, val g: Int, val b: Int, val icon: String)
 
 /**
  * `marks`(0x64) 的一条：[kind] 0 = 高亮、1 = 选区批注（[id] 同 `notes` 那条）；[r]/[g]/[b] 基色（不含透明度，Mac 已选好）；

@@ -37,6 +37,7 @@ object MirrorDiff {
         CONFLICT_NEWER,        // 两端都改 → 按 lww 取新的
         CONFLICT_KEPT_SOURCE,  // 两端都改但表没有时间戳列 → 保留源盘
         CONFLICT_KEPT_EDIT,    // 一端删一端改 → 保留"改"（不丢数据优先）
+        CONFLICT_MERGED,       // 两端都改、能逐项合并（目前只有 `meta.note_sources`）→ 两边都写成合并后的那份（同 Mac `conflictMerged`）
     }
 
     data class Change(
@@ -323,6 +324,19 @@ object MirrorDiff {
         conflicts: MutableList<Conflict>,
         progressMerges: MutableSet<String>,
     ) {
+        // 引用的笔记目录列表：每台电脑在自己那份上加了自己的路径，这不是冲突，按目录合并路径（同 Mac `resolveBoth`）。
+        // 两边都写成合并后的那份；**`MIRROR` 那条放在后面**——服务器推送按「一行一个结果」取最后一条（Mac 注释）
+        if (spec.table == "meta" && id == NOTE_SOURCES_KEY) {
+            val mv = mineRow?.get("value") as? String
+            val tv = theirsRow?.get("value") as? String
+            val merged = if (mv != null && tv != null) mergeNoteSources(mv, tv) else null
+            if (merged != null && theirsRow != null) {
+                val row = theirsRow + ("value" to merged)
+                changes.add(mk(Op.UPSERT, Side.SOURCE, Reason.CONFLICT_MERGED, row))
+                changes.add(mk(Op.UPSERT, Side.MIRROR, Reason.CONFLICT_MERGED, row))
+                return
+            }
+        }
         // 🔴 **只差「读到哪儿」不算冲突**：两端各翻过同一本书就会走到这里，但那是正常使用。
         // 照常按 lww 选一边写，只是**不报成冲突** —— 报了用户既判断不了也不该判断。
         if (spec.table == "document" && mineRow != null && theirsRow != null &&
@@ -375,6 +389,83 @@ object MirrorDiff {
                     "两端都改过，这张表没有时间戳可比 —— 保留了硬盘上那份",
                 ),
             )
+        }
+    }
+
+    // ---------- `meta.note_sources`（引用的笔记目录，`../docs/MARKDOWN-NOTES-PLAN.md §10 / §26`） ----------
+
+    const val NOTE_SOURCES_KEY = "note_sources"
+
+    /**
+     * 两端都改了：按目录 `id` 合并，同一个目录的路径取并集（theirs = 源盘 / 服务器的在前），名字等以 theirs 为准，
+     * 只在 mine 里有的目录追加在后。逐条照 Mac `MirrorDiff.mergeNoteSources`；输出也照它的 `JSONSerialization`
+     * 写法（键排序、不转义 `/`、紧凑）——两端写出的字节不同，指纹就不同，下一轮又会被当成改动。解不开 = null（走通用规则）。
+     * 解析用 `MiniJson`（`org.json` 在 JVM 单测里是空壳）。
+     */
+    fun mergeNoteSources(mine: String, theirs: String): String? {
+        @Suppress("UNCHECKED_CAST")
+        val m = (com.xvan.unireader.shared.MiniJson.parse(mine.toByteArray()) as? List<*>)?.map { it as? Map<String, Any?> ?: return null } ?: return null
+        @Suppress("UNCHECKED_CAST")
+        val out = (com.xvan.unireader.shared.MiniJson.parse(theirs.toByteArray()) as? List<*>)
+            ?.map { LinkedHashMap(it as? Map<String, Any?> ?: return null) } ?: return null
+        fun paths(o: Map<String, Any?>): List<String> {
+            val list = (o["paths"] as? List<*>)?.filterIsInstance<String>().orEmpty()
+            return list.ifEmpty { listOfNotNull(o["path"] as? String) }
+        }
+        val result = ArrayList<MutableMap<String, Any?>>(out)
+        for (item in m) {
+            val id = item["id"] as? String ?: continue
+            val i = result.indexOfFirst { it["id"] as? String == id }
+            if (i < 0) { result.add(LinkedHashMap(item)); continue }
+            val merged = ArrayList(paths(result[i]))
+            for (p in paths(item)) if (p !in merged) merged.add(p)
+            result[i]["paths"] = merged
+            merged.firstOrNull()?.let { result[i]["path"] = it }
+        }
+        return StringBuilder().also { canonicalJson(result, it) }.toString()
+    }
+
+    /** 同 Foundation `JSONSerialization`（`.sortedKeys` + `.withoutEscapingSlashes`，不带缩进）的写法。 */
+    private fun canonicalJson(v: Any?, sb: StringBuilder) {
+        when (v) {
+            null -> sb.append("null")
+            is String -> {
+                sb.append('"')
+                for (c in v) {
+                    when (c) {
+                        '"' -> sb.append("\\\"")
+                        '\\' -> sb.append("\\\\")
+                        '\n' -> sb.append("\\n")
+                        '\r' -> sb.append("\\r")
+                        '\t' -> sb.append("\\t")
+                        '\b' -> sb.append("\\b")
+                        '\u000C' -> sb.append("\\f")
+                        else -> if (c < ' ') sb.append("\\u%04x".format(c.code)) else sb.append(c)
+                    }
+                }
+                sb.append('"')
+            }
+            is Boolean -> sb.append(if (v) "true" else "false")
+            is Double -> if (v == Math.floor(v) && !v.isInfinite() && kotlin.math.abs(v) < 1e15) sb.append(v.toLong()) else sb.append(v)
+            is Number -> sb.append(v)
+            is Map<*, *> -> {
+                sb.append('{')
+                var first = true
+                for (k in v.keys.map { it.toString() }.sorted()) {
+                    if (!first) sb.append(',')
+                    first = false
+                    canonicalJson(k, sb)
+                    sb.append(':')
+                    canonicalJson(v[k], sb)
+                }
+                sb.append('}')
+            }
+            is List<*> -> {
+                sb.append('[')
+                v.forEachIndexed { i, x -> if (i > 0) sb.append(','); canonicalJson(x, sb) }
+                sb.append(']')
+            }
+            else -> canonicalJson(v.toString(), sb)
         }
     }
 }

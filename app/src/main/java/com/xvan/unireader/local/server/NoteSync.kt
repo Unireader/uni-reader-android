@@ -18,14 +18,37 @@ import org.json.JSONObject
  * `<原名> (冲突 <设备名> <日期>).<扩展名>` 再上传；别的设备删了、本机没动的挪进 `Notes/.trash/<时间>/`，不抹掉。
  * 服务器上压根没记录（不是墓碑）绝不当成被删。
  *
- * **没做**：引用目录镜像（`NotesMirror/<源 id>/`，Mac 引用的外部目录）——本端既不上传也不拉。
- * 阻塞 IO，在网络线程调。基线在 `UniReader/note-sync.json`（不碰库连接），格式同 Mac。
+ * **引用目录镜像**（`../docs/MARKDOWN-NOTES-PLAN.md §11 / §26`，Mac `ServerNoteSync.syncMirror`）：完整一轮里，对 `meta.note_sources`
+ * 的每个引用目录——本机有这个目录（某条路径在平板上是个目录）→ 发布（[publishMirror]，本机为准整个传上去）；
+ * 本机没有（平板上几乎总是这样）→ 订阅（[subscribeMirror]，拉到工作区的 `NotesMirror/<源 id>/`，只读，不往服务器推）。
+ * 阻塞 IO，在网络线程调。基线在 `UniReader/note-sync.json`，格式同 Mac；引用源列表开完整一轮时只读短连接读一眼库（[readReferenceSources]）。
  */
 object NoteSync {
     const val TAG = "UniReader/NoteSync"
     const val FOLDER = "Notes"
     const val PREFIX = "Notes/"
     const val MAX_FILE_BYTES = 100L * 1024 * 1024
+    /** 引用目录的服务器镜像（同 Mac `SyncNotes.mirrorFolderName`）：服务器上与订阅方本机都放 `NotesMirror/<源 id>/…`。 */
+    const val MIRROR_FOLDER = "NotesMirror"
+    const val MIRROR_PREFIX = "NotesMirror/"
+
+    fun mirrorPrefix(sourceId: String): String = "$MIRROR_PREFIX$sourceId/"
+
+    /**
+     * 同步时要碰的网络操作（[ServerClient] 实现；JVM 单测换成内存里的假服务器）。
+     * 出错照 [ServerClient] 的规矩抛：[ServerClient.Failure] / [ServerClient.Cancelled] / `IOException`。
+     */
+    interface Remote {
+        fun listNotes(ws: String): List<Entry>
+        /** 下载到 [dst]（先写旁边的 `.part` 再改名），返回下载到的修订号。 */
+        fun downloadNote(ws: String, path: String, dst: File): Long
+        fun putNote(ws: String, path: String, base: Long, file: File): ServerClient.NoteWrite
+        fun deleteNote(ws: String, path: String, base: Long): ServerClient.NoteWrite
+        fun checkCancelled()
+    }
+
+    /** `meta.note_sources` 里的一个引用目录（[paths] 是各台设备上的绝对路径，平板上一般一条都不在）。 */
+    data class RefSource(val id: String, val name: String, val paths: List<String>)
 
     /** 服务器上一个文件的现状（`GET notes` 的一项）；[deleted] = 墓碑。 */
     data class Entry(val path: String, val rev: Long, val sha256: String, val size: Long, val deleted: Boolean)
@@ -40,12 +63,19 @@ object NoteSync {
         var removedRemote = 0
         var skipped = 0
         val conflicts = ArrayList<String>()
+        /** 冲突的（原笔记路径, 另存的副本路径），给冲突报告用（[SyncConflicts.fromNoteCopy]）。 */
+        val conflictPairs = ArrayList<Pair<String, String>>()
         val failed = ArrayList<String>()
-        val touched: Boolean get() = pushed + pulled + removedLocal + removedRemote > 0 || conflicts.isNotEmpty()
-        /** 本机的文件变了（下载 / 冲突副本 / 挪进回收站）：界面要重扫 `Notes/`。 */
-        val localChanged: Boolean get() = pulled + removedLocal > 0 || conflicts.isNotEmpty()
+        /** 引用目录镜像：上传 / 下载 / 清掉（服务器上的或本机多出来的），不计进上面几项（同 Mac）。 */
+        var mirrorPushed = 0
+        var mirrorPulled = 0
+        var mirrorRemoved = 0
+        val touched: Boolean get() = pushed + pulled + removedLocal + removedRemote + mirrorPushed + mirrorPulled + mirrorRemoved > 0 ||
+            conflicts.isNotEmpty()
+        /** 本机的文件变了（下载 / 冲突副本 / 挪进回收站 / 镜像换了）：界面要重扫笔记。 */
+        val localChanged: Boolean get() = pulled + removedLocal + mirrorPulled + mirrorRemoved > 0 || conflicts.isNotEmpty()
         val summary: String get() = "上传 $pushed 下载 $pulled 本机清走 $removedLocal 服务器删 $removedRemote 留待下轮 $skipped " +
-            "冲突 ${conflicts.size} 失败 ${failed.size}"
+            "冲突 ${conflicts.size} 失败 ${failed.size} · 镜像 上传 $mirrorPushed 下载 $mirrorPulled 清理 $mirrorRemoved"
     }
 
     // ---------- 路径（同 Mac `SyncNotes`） ----------
@@ -53,18 +83,27 @@ object NoteSync {
     /** 线上的路径一律 NFC。 */
     fun normalize(p: String): String = Normalizer.normalize(p, Normalizer.Form.NFC)
 
-    /** 能同步的路径：`Notes/…` 下的普通文件，任何一级名字都不以 `.` 开头、不叫 `trash`（不分大小写），不以 `.part` 结尾。 */
+    /**
+     * 能同步的路径：`Notes/…` 或 `NotesMirror/<源 id>/…` 下的普通文件，任何一级名字都不以 `.` 开头、不叫 `trash`（不分大小写），
+     * 不以 `.part` 结尾（同 Mac `SyncNotes.isSyncablePath`）。
+     */
     fun isSyncablePath(p: String): Boolean {
-        if (!p.startsWith(PREFIX) || p.endsWith(".part") || p.contains('\u0000')) return false
+        val mirror = p.startsWith(MIRROR_PREFIX)
+        if (!(mirror || p.startsWith(PREFIX)) || p.endsWith(".part") || p.contains('\u0000')) return false
         val comps = p.split("/")
-        return comps.size >= 2 && comps.all { it.isNotEmpty() && !it.startsWith(".") && it.lowercase() != "trash" }
+        return comps.size >= (if (mirror) 3 else 2) && comps.all { it.isNotEmpty() && !it.startsWith(".") && it.lowercase() != "trash" }
     }
+
+    /** 源 id 会拼进服务器上的路径：只许普通字符（同 Mac `isSafeSourceID`）。 */
+    fun isSafeSourceId(id: String): Boolean = id.isNotEmpty() && !id.startsWith(".") && !id.contains('/') && !id.contains('\u0000')
 
     class Item(val rel: String, val file: File, val size: Long, val mtime: Double)
 
     /** `<工作区>/Notes` 下全部能同步的文件（不读内容）。隐藏目录与 `trash` 整个不进；符号链接不跟。 */
-    fun scan(folder: File): List<Item> {
-        val root = File(folder, FOLDER)
+    fun scan(folder: File): List<Item> = scanDir(File(folder, FOLDER), PREFIX)
+
+    /** [root] 下全部能同步的文件，相对路径前面拼上 [prefix]（`Notes/` 或 `NotesMirror/<id>/`）。 */
+    fun scanDir(root: File, prefix: String): List<Item> {
         val out = ArrayList<Item>()
         fun walk(dir: File, rel: String) {
             for (f in dir.listFiles().orEmpty()) {
@@ -76,7 +115,7 @@ object NoteSync {
                 else if (f.isFile && isSyncablePath(r)) out += Item(r, f, f.length(), f.lastModified() / 1000.0)
             }
         }
-        if (root.isDirectory) walk(root, PREFIX)
+        if (root.isDirectory) walk(root, prefix)
         return out.sortedBy { it.rel }
     }
 
@@ -207,7 +246,11 @@ object NoteSync {
      * 网络 / 认证 / 服务器错误往外抛（整轮放弃，已做完的基线照记）；单个文件的问题记进 [Report.failed]。
      * 服务器程序太旧没有这些接口（[ServerClient.Failure.isUnsupportedRoute]）→ 当没有笔记同步，返回空报告。
      */
-    fun sync(folder: File, client: ServerClient, wid: String, device: String, full: Boolean, skip: Set<String> = emptySet()): Report =
+    fun sync(
+        folder: File, client: Remote, wid: String, device: String, full: Boolean, skip: Set<String> = emptySet(),
+        /** 引用目录（null = 从库里读 `meta.note_sources`）；只在完整一轮里用。 */
+        sources: List<RefSource>? = null,
+    ): Report =
         synchronized(gate(folder)) {
             val rep = Report()
             val base = loadBase(folder)
@@ -230,13 +273,12 @@ object NoteSync {
                     try {
                         one(folder, client, wid, device, path, locals[path], base, server, full, rep)
                     } catch (e: Throwable) {
-                        if (e is ServerClient.Cancelled) throw e
-                        if (e is ServerClient.Failure) {
-                            if (e.isUnsupportedRoute || e.status == 401 || e.status == 403 || e.status >= 500) throw e
-                        } else if (e is java.io.IOException && e !is java.io.FileNotFoundException) {
-                            throw e        // 网络断了：整轮放弃
-                        }
-                        rep.failed += "$path：${e.message}"
+                        absorb(e, path, rep)
+                    }
+                }
+                if (server != null) {
+                    for (src in sources ?: readReferenceSources(folder)) {
+                        if (isSafeSourceId(src.id)) syncMirror(folder, client, wid, src, base, server, rep)
                     }
                 }
             } catch (e: ServerClient.Failure) {
@@ -250,7 +292,7 @@ object NoteSync {
     private fun fileOf(folder: File, rel: String) = File(folder, rel)
 
     private fun one(
-        folder: File, client: ServerClient, wid: String, device: String, path: String, item: Item?,
+        folder: File, client: Remote, wid: String, device: String, path: String, item: Item?,
         base: MutableMap<String, Base>, server: Map<String, Entry>?, full: Boolean, rep: Report,
     ) {
         val b = base[path]
@@ -280,7 +322,7 @@ object NoteSync {
     }
 
     /** 从服务器取下来换到本机（先写旁边的 `.part` 再改名）。基线记成下载到的修订号 + 实际内容的哈希。 */
-    private fun pull(folder: File, client: ServerClient, wid: String, path: String, base: MutableMap<String, Base>, rep: Report) {
+    private fun pull(folder: File, client: Remote, wid: String, path: String, base: MutableMap<String, Base>, rep: Report) {
         val dst = fileOf(folder, path)
         val rev = client.downloadNote(wid, path, dst)
         base[path] = Base(rev, sha256Hex(dst), dst.length(), dst.lastModified() / 1000.0)
@@ -288,7 +330,7 @@ object NoteSync {
     }
 
     private fun push(
-        client: ServerClient, wid: String, path: String, baseRev: Long, item: Item, sha: String,
+        client: Remote, wid: String, path: String, baseRev: Long, item: Item, sha: String,
         base: MutableMap<String, Base>, rep: Report,
     ) {
         when (val r = client.putNote(wid, path, baseRev, item.file)) {
@@ -302,7 +344,7 @@ object NoteSync {
      * 顺序：先把本机那份复制成副本（复制不成就什么都没动）→ 下载服务器版本换掉原路径 → 上传副本。
      */
     private fun conflict(
-        folder: File, client: ServerClient, wid: String, device: String, path: String, item: Item,
+        folder: File, client: Remote, wid: String, device: String, path: String, item: Item,
         base: MutableMap<String, Base>, server: Map<String, Entry>, rep: Report,
     ) {
         val copyPath = conflictPath(path, device, Date()) { cand ->
@@ -318,7 +360,164 @@ object NoteSync {
             throw e
         }
         rep.conflicts += copyPath
+        rep.conflictPairs += path to copyPath
         val ci = Item(copyPath, copy, copy.length(), copy.lastModified() / 1000.0)
         push(client, wid, copyPath, 0, ci, sha256Hex(copy), base, rep)
+    }
+
+    /** 单个文件的错误：网络 / 认证 / 服务器出错与取消往外抛（整轮放弃）；其余记进 [Report.failed]，继续下一个。 */
+    private fun absorb(e: Throwable, path: String, rep: Report) {
+        if (e is ServerClient.Cancelled) throw e
+        if (e is ServerClient.Failure) {
+            if (e.isUnsupportedRoute || e.status == 401 || e.status == 403 || e.status >= 500) throw e
+        } else if (e is java.io.IOException && e !is java.io.FileNotFoundException) {
+            throw e        // 网络断了：整轮放弃
+        }
+        rep.failed += "$path：${e.message}"
+    }
+
+    // ---------- 引用目录镜像（同 Mac `ServerNoteSync.syncMirror`，`../docs/MARKDOWN-NOTES-PLAN.md §11`） ----------
+
+    /** 订阅方本机放镜像的目录：`<工作区>/NotesMirror/<源 id>/`。 */
+    fun mirrorDir(folder: File, sourceId: String) = File(folder, "$MIRROR_FOLDER/$sourceId")
+
+    /** 本机有这个引用目录（某条路径在这台设备上是目录）→ 发布；没有 → 订阅。`internal` 给 JVM 单测直接调（不经基线文件）。 */
+    internal fun syncMirror(
+        folder: File, client: Remote, wid: String, src: RefSource,
+        base: MutableMap<String, Base>, server: Map<String, Entry>, rep: Report,
+    ) {
+        val prefix = mirrorPrefix(src.id)
+        val local = src.paths.firstOrNull { it.isNotEmpty() && File(it).isDirectory }
+        if (local != null) publishMirror(File(local), prefix, client, wid, base, server, rep)
+        else subscribeMirror(mirrorDir(folder, src.id), prefix, client, wid, base, server, rep)
+    }
+
+    /**
+     * 本机有这个目录：本机文件为准，整个传上去（服务器上多出来的删掉）。base 一律取服务器现在的修订号，不吵冲突。
+     * 🔴 本机一个文件都没扫到时什么都不动：外置盘没挂上、目录被清空，都不该把服务器上的镜像删光。
+     */
+    private fun publishMirror(
+        root: File, prefix: String, client: Remote, wid: String,
+        base: MutableMap<String, Base>, server: Map<String, Entry>, rep: Report,
+    ) {
+        val locals = HashMap<String, Item>()
+        val oversize = HashSet<String>()
+        for (it in scanDir(root, prefix)) if (it.size > MAX_FILE_BYTES) oversize += it.rel else locals[it.rel] = it
+        if (locals.isEmpty()) return
+        for (path in locals.keys.sorted()) {
+            client.checkCancelled()
+            val item = locals.getValue(path)
+            try {
+                val b = base[path]
+                val sha = if (b != null && b.size == item.size && b.mtime == item.mtime) b.sha else sha256Hex(item.file)
+                val s = server[path]?.takeIf { !it.deleted }
+                if (s != null && s.sha256 == sha) {
+                    base[path] = Base(s.rev, sha, item.size, item.mtime)
+                    continue
+                }
+                val before = rep.pushed
+                push(client, wid, path, s?.rev ?: 0, item, sha, base, rep)
+                rep.mirrorPushed += rep.pushed - before
+                rep.pushed = before
+            } catch (e: Throwable) {
+                absorb(e, path, rep)
+            }
+        }
+        for ((path, s) in server.entries.sortedBy { it.key }) {
+            if (!path.startsWith(prefix) || s.deleted || path in locals || path in oversize) continue
+            client.checkCancelled()
+            try {
+                val before = rep.removedRemote
+                when (client.deleteNote(wid, path, s.rev)) {
+                    is ServerClient.NoteWrite.Ok -> { base.remove(path); rep.removedRemote++ }
+                    is ServerClient.NoteWrite.Stale -> rep.skipped++
+                }
+                rep.mirrorRemoved += rep.removedRemote - before
+                rep.removedRemote = before
+            } catch (e: Throwable) {
+                absorb(e, path, rep)
+            }
+        }
+    }
+
+    /**
+     * 本机没有这个目录：把服务器上的镜像拉到 [root]（`NotesMirror/<id>/`），只读——本机不往里写，也不往服务器推。
+     * 服务器上删掉的、以前拉过而服务器上已经没有记录的，本机直接清掉（镜像文件是可再生的，不进 `.trash`，同 Mac）。
+     */
+    private fun subscribeMirror(
+        root: File, prefix: String, client: Remote, wid: String,
+        base: MutableMap<String, Base>, server: Map<String, Entry>, rep: Report,
+    ) {
+        fun fileOf(path: String) = File(root, path.removePrefix(prefix))
+        for ((path, s) in server.entries.sortedBy { it.key }) {
+            if (!path.startsWith(prefix)) continue
+            if (!isSyncablePath(path)) continue       // 服务器给的路径也要守规矩（`..` 之类拼不出工作区外）
+            client.checkCancelled()
+            try {
+                val f = fileOf(path)
+                if (s.deleted) {
+                    if (f.isFile && f.delete()) rep.mirrorRemoved++
+                    base.remove(path)
+                    continue
+                }
+                if (f.isFile) {
+                    val size = f.length()
+                    val mtime = f.lastModified() / 1000.0
+                    val b = base[path]
+                    if (b != null && b.rev == s.rev && b.size == size && b.mtime == mtime) continue
+                    if (sha256Hex(f) == s.sha256) {
+                        base[path] = Base(s.rev, s.sha256, size, mtime)
+                        continue
+                    }
+                }
+                val before = rep.pulled
+                pull(root, client, wid, path, prefix, base, rep)
+                rep.mirrorPulled += rep.pulled - before
+                rep.pulled = before
+            } catch (e: Throwable) {
+                absorb(e, path, rep)
+            }
+        }
+        for (path in base.keys.filter { it.startsWith(prefix) && it !in server }) {
+            fileOf(path).delete()
+            base.remove(path)
+            rep.mirrorRemoved++
+        }
+    }
+
+    /** 镜像的下载：同 [pull]，只是本机路径相对镜像目录。 */
+    private fun pull(root: File, client: Remote, wid: String, path: String, prefix: String, base: MutableMap<String, Base>, rep: Report) {
+        val dst = File(root, path.removePrefix(prefix))
+        val rev = client.downloadNote(wid, path, dst)
+        base[path] = Base(rev, sha256Hex(dst), dst.length(), dst.lastModified() / 1000.0)
+        rep.pulled++
+    }
+
+    // ---------- 引用源列表（`meta.note_sources`，`../docs/MARKDOWN-NOTES-PLAN.md §10`） ----------
+
+    /** `meta.note_sources` 的 JSON → 引用目录（`kind == reference`；老数据只有 `path`）。解不开 = 空。 */
+    fun parseReferenceSources(json: String?): List<RefSource> = runCatching {
+        val a = org.json.JSONArray(json ?: return emptyList())
+        (0 until a.length()).mapNotNull { i ->
+            val o = a.optJSONObject(i) ?: return@mapNotNull null
+            if (o.optString("kind") != "reference") return@mapNotNull null
+            val id = o.optString("id").takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+            val list = o.optJSONArray("paths")
+            val paths = if (list != null) (0 until list.length()).map { list.optString(it) }
+            else listOf(o.optString("path"))
+            RefSource(id, o.optString("name"), paths.filter { it.isNotEmpty() })
+        }
+    }.getOrDefault(emptyList())
+
+    /** 只读短连接看一眼库里的引用目录（同 [ServerSyncIO.serverLink] 的做法）。读不了 = 空（这一轮不碰镜像）。 */
+    fun readReferenceSources(folder: File): List<RefSource> {
+        val f = File(folder, com.xvan.unireader.local.Workspace.DB_REL)
+        if (!f.isFile) return emptyList()
+        val json = runCatching {
+            com.xvan.unireader.local.store.Db.open(f, readOnly = true).use { db ->
+                db.query("SELECT value FROM meta WHERE key='note_sources'") { it.getString(0) }.firstOrNull()
+            }
+        }.getOrNull()
+        return parseReferenceSources(json)
     }
 }

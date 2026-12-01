@@ -170,7 +170,7 @@ object SyncClient {
         for (spec in MirrorFp.specs) {
             val cur = MirrorStore.fingerprints(db, spec)
             val b = base[spec.table].orEmpty()
-            val changed = (cur.keys + b.keys).filter { cur[it] != b[it] }.sorted()
+            val changed = (cur.keys + b.keys).filter { cur[it] != b[it] && !holdBack(spec.table, it, b[it]) }.sorted()
             if (changed.isEmpty()) continue
             val rows = SyncRows.fetch(db, spec, changed.filter { cur[it] != null })
             for (id in changed) {
@@ -215,6 +215,7 @@ object SyncClient {
                     continue
                 }
                 if (MirrorFp.fingerprint(row, spec) == b[id]) continue
+                if (holdBack(spec.table, id, b[id])) continue
                 out.add(SyncWire.RowChange(spec.table, id, SyncWire.Op.UPSERT, b[id], SyncWire.row(row)))
             }
         }
@@ -287,6 +288,74 @@ object SyncClient {
         }
     }
 
+    // ---------- `meta.note_sources` 的第一次同步（`../docs/MARKDOWN-NOTES-PLAN.md §26`） ----------
+    //
+    // 这一版之前安卓不同步 `note_sources`，建缓存时基线里没有它、本机那份是建缓存那一刻的快照。不处理的话：推送会把它当
+    // 「本机新加的」推上去，服务器按「两边各自新加」合并，把 Mac 早已取消引用的目录又并回来。用户 2026-12-01 定：第一次以服务器为准——
+    // 本机还没有这一行的基线时**不推**（[holdBack]），拉到服务器那份就直接采用（[noteSourcesAdoption]），一次都没拉到就专门问一遍
+    // （[adoptNoteSources]）；服务器上没有 / 是删除时本机那份留着、基线记成本机现状（于是也不推）。有了基线之后走正常的三方判定。
+
+    val NOTE_SOURCES = Key("meta", MirrorDiff.NOTE_SOURCES_KEY)
+
+    /** 这一行本机改动先不推：`meta.note_sources` 还没有基线（等采用服务器那份）。 */
+    fun holdBack(table: String, rowId: String, baseFp: String?): Boolean =
+        table == "meta" && rowId == MirrorDiff.NOTE_SOURCES_KEY && baseFp == null
+
+    enum class Adoption {
+        /** 照常三方判定 */
+        NONE,
+        /** 基线补成本机现状的指纹 → 本机算「没动」，服务器那份落下来、基线随后记成服务器的 */
+        PRETEND_UNCHANGED,
+        /** 服务器那条是删除：不跟着删，本机留着，基线记成本机现状（也就不推） */
+        KEEP_LOCAL,
+    }
+
+    /** 拉到了 `note_sources`（[serverDeleted] = 墓碑）时怎么办。有基线、或本机没有这一行 = 照常。 */
+    fun noteSourcesAdoption(baseFp: String?, mineFp: String?, serverDeleted: Boolean): Adoption = when {
+        baseFp != null || mineFp == null -> Adoption.NONE
+        serverDeleted -> Adoption.KEEP_LOCAL
+        else -> Adoption.PRETEND_UNCHANGED
+    }
+
+    /** 要不要专门问服务器一遍：有基线表、本机有 `note_sources` 这一行、基线里却没有它。 */
+    fun needsNoteSourcesAdoption(db: Db): Boolean {
+        if (!MirrorStore.hasSyncBase(db)) return false
+        val inBase = db.query("SELECT 1 FROM sync_base WHERE tbl='meta' AND row_id=?", arrayOf(MirrorDiff.NOTE_SOURCES_KEY)) { 1 }.isNotEmpty()
+        if (inBase) return false
+        return db.query("SELECT 1 FROM meta WHERE key=?", arrayOf(MirrorDiff.NOTE_SOURCES_KEY)) { 1 }.isNotEmpty()
+    }
+
+    /** 从修订号 0 起拉一遍，只留 `meta.note_sources` 的行（逐页过滤）。阻塞，网络线程调。 */
+    fun pullNoteSources(pull: (Long) -> SyncWire.PullResponse): List<SyncWire.PulledRow> {
+        var since = 0L
+        val rows = ArrayList<SyncWire.PulledRow>()
+        while (true) {
+            val page = pull(since)
+            page.rows.filterTo(rows) { it.table == "meta" && it.rowId == MirrorDiff.NOTE_SOURCES_KEY }
+            if (page.more && page.rows.isNotEmpty()) since = page.rows.last().rev else break
+        }
+        return rows
+    }
+
+    /** 采用 [rows]（[pullNoteSources] 拉到的）；服务器上一条都没有 → 基线记成本机现状。库线程调。 */
+    fun applyNoteSourcesAdoption(db: Db, folder: File, rows: List<SyncWire.PulledRow>) {
+        if (!needsNoteSourcesAdoption(db)) return
+        if (rows.isNotEmpty()) {
+            applyPulled(db, folder, rows)
+        } else {
+            val spec = MirrorFp.spec("meta")!!
+            SyncRows.fetch(db, spec, listOf(MirrorDiff.NOTE_SOURCES_KEY))[MirrorDiff.NOTE_SOURCES_KEY]
+                ?.let { setBase(db, NOTE_SOURCES, MirrorFp.fingerprint(it, spec)) }
+        }
+    }
+
+    /** 没有活连接的一轮里（推之前）：需要就问服务器一遍并采用。返回做没做。 */
+    fun adoptNoteSources(db: Db, folder: File, pull: (Long) -> SyncWire.PullResponse): Boolean {
+        if (!needsNoteSourcesAdoption(db)) return false
+        applyNoteSourcesAdoption(db, folder, pullNoteSources(pull))
+        return true
+    }
+
     // ---------- 拉下来的行 ----------
 
     data class PullReport(
@@ -299,6 +368,8 @@ object SyncClient {
          * 界面只按这些重读，否则每推一次画板就整篇重读一遍（2026-11-28 用户报写字一顿一顿）
          */
         val changed: Set<Pair<String, String>> = emptySet(),
+        /** 按冲突规则处理掉的那几处（冲突报告用，`SyncConflicts.fromPull`）。 */
+        val conflictList: List<MirrorDiff.Conflict> = emptyList(),
     ) {
         /** [rows] 里真改了本机库的那几行 */
         fun changedRows(rows: List<SyncWire.PulledRow>): List<SyncWire.PulledRow> =
@@ -335,6 +406,22 @@ object SyncClient {
         // 在只读打开过的老库里可能还没建：先照 Mac 迁移一遍再读
         if (idsByTable.keys.any { MirrorFp.needsMigrate(it) }) Schema.migrate(db)
         for ((table, ids) in idsByTable) mine[table] = SyncRows.fetch(db, MirrorFp.spec(table)!!, ids)
+        // `meta.note_sources` 本机还没有基线（这一版之前不同步它）：采用服务器那份，别当成两边各自新加去合并（[noteSourcesAdoption]）
+        var keepLocalNoteSources: String? = null
+        latest[NOTE_SOURCES]?.let { r ->
+            val mineFp = mine["meta"]?.get(MirrorDiff.NOTE_SOURCES_KEY)?.let { MirrorFp.fingerprint(it, MirrorFp.spec("meta")!!) }
+            when (noteSourcesAdoption(b["meta"]?.get(MirrorDiff.NOTE_SOURCES_KEY), mineFp, r.deleted)) {
+                Adoption.PRETEND_UNCHANGED -> b.getOrPut("meta") { HashMap() }[MirrorDiff.NOTE_SOURCES_KEY] = mineFp!!
+                Adoption.KEEP_LOCAL -> {
+                    keepLocalNoteSources = mineFp
+                    idsByTable["meta"]?.remove(MirrorDiff.NOTE_SOURCES_KEY)
+                    if (idsByTable["meta"]?.isEmpty() == true) idsByTable.remove("meta")
+                    mine["meta"]?.let { mine["meta"] = it - MirrorDiff.NOTE_SOURCES_KEY }
+                    theirs["meta"]?.remove(MirrorDiff.NOTE_SOURCES_KEY)
+                }
+                Adoption.NONE -> Unit
+            }
+        }
         val plan = MirrorDiff.compute(b, mine, theirs)
         val localWins = plan.changesTo(MirrorDiff.Side.SOURCE).map { Key(it.table, it.rowId) }.toSet()
 
@@ -342,6 +429,7 @@ object SyncClient {
         val changed = HashSet<Pair<String, String>>()
         for (c in plan.changesTo(MirrorDiff.Side.MIRROR)) changed.add(c.table to c.rowId)
         db.transaction {
+            keepLocalNoteSources?.let { setBase(db, NOTE_SOURCES, it) }
             val applied = MirrorApply.Result()
             MirrorApply.write(db, plan.changesTo(MirrorDiff.Side.MIRROR), applied, MirrorDiff.Side.MIRROR)
             MirrorApply.writeLastOpened(db, plan.lastOpenedMerges)
@@ -374,7 +462,7 @@ object SyncClient {
                 }
             }
         }
-        return PullReport(plan.conflicts.size, skipped, changed)
+        return PullReport(plan.conflicts.size, skipped, changed, plan.conflicts)
     }
 
     // ---------- 一轮 ----------

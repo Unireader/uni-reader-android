@@ -67,6 +67,11 @@ object ServerSync {
     fun addListener(l: () -> Unit) { listeners.add(l) }
     fun removeListener(l: () -> Unit) { listeners.remove(l) }
 
+    /** 状态以外的东西变了（同步冲突报告多了 / 看过了）：让抽屉那一行跟上。任何线程都能调。 */
+    fun notifyListeners() {
+        main.post { for (l in listeners) l() }
+    }
+
     private fun setStatus(k: String, s: Status?) {
         if (s == null) statuses.remove(k) else statuses[k] = s
         main.post { for (l in listeners) l() }
@@ -322,6 +327,7 @@ object ServerSync {
             latch.await(5, TimeUnit.SECONDS)
             val rep = NoteSync.sync(s.dir, client, ep.wid, ServerSyncIO.deviceName(), full = true, skip = skip)
             ServerSyncIO.logNotes(s.dir, rep, "live")
+            SyncConflicts.record(s.dir, rep.conflictPairs.map { SyncConflicts.fromNoteCopy(it.first, it.second) })
             if (rep.localChanged) main.post { if (sessions[key(s.dir)] === s) s.onNotes() }
         } finally {
             s.notesBusy = false
@@ -612,6 +618,7 @@ object ServerSync {
             store.withMirrorDb { db ->
                 val before = totalChanges(db)
                 SyncClient.recordPushed(db, prep.changes, resp)
+                SyncConflicts.record(s.dir, resp.conflicts.map { SyncConflicts.fromPush(db, it) })
                 val after = totalChanges(db)
                 if (s.seenTc == before) s.seenTc = after      // 记基线是同步自己写的，不算「本机改动」
                 // 找改动之后、记基线之前用户又写过 → 下次照常全量找；没写过 → 记下此刻，下次没变就跳过
@@ -655,7 +662,10 @@ object ServerSync {
                     // 旧服务器忽略过的本机行，接下来的推送里重新推（同 `SyncClient.catchUp`）。
                     // 清基线会经 sync_base 上的触发器把这些行记进改动记录，只查改过的行也推得到
                     SyncClient.clearBase(db, want)
-                    if (got.isNotEmpty()) SyncClient.applyPulled(db, s.dir, got)
+                    if (got.isNotEmpty()) {
+                        val rep = SyncClient.applyPulled(db, s.dir, got)
+                        SyncConflicts.record(s.dir, rep.conflictList.map { SyncConflicts.fromPull(db, it) })
+                    }
                     SyncDirty.settle(db, t0)
                     SyncClient.markCaughtUp(db, want)
                     if (s.seenTc == before) s.seenTc = totalChanges(db)   // 同步自己写的，不算「本机改动」
@@ -673,12 +683,39 @@ object ServerSync {
         }
     }
 
+    /**
+     * 开着时做一次「引用的笔记目录列表第一次同步以服务器为准」（`SyncClient.adoptNoteSources`）：网络线程上拉、库队列上采用。
+     * 没做完之前推送本来就不推这一行（`SyncClient.holdBack`），失败下次再来。
+     */
+    private fun adoptNoteSourcesWhileOpen(s: Session) {
+        try {
+            val need = onQueue(s, "同步：引用目录列表要不要采用服务器的") { st -> st.withMirrorDb { SyncClient.needsNoteSourcesAdoption(it) } }
+            if (need != true) return
+            val ep = endpoint(s.ctx, s.dir) ?: return
+            val client = ep.account.client(s.cancel)
+            val rows = SyncClient.pullNoteSources { SyncWire.decodePullResponse(client.pull(ep.wid, it)) }
+            if (s.stopped) return
+            onQueue(s, "同步：采用服务器的引用目录列表") { st ->
+                st.withMirrorDb { db ->
+                    val before = totalChanges(db)
+                    SyncClient.applyNoteSourcesAdoption(db, s.dir, rows)
+                    if (s.seenTc == before) s.seenTc = totalChanges(db)   // 同步自己写的，不算「本机改动」
+                }
+            }
+            Log.i(TAG, "${s.dir.name}：引用目录列表采用了服务器的（拉到 ${rows.size} 条）")
+            if (rows.isNotEmpty()) main.post { if (sessions[key(s.dir)] === s) s.onRemote(rows) }
+        } catch (e: Throwable) {
+            if (e !is ServerClient.Cancelled) Log.w(TAG, "${s.dir.name}：引用目录列表没采用成（下次再来）", e)
+        }
+    }
+
     private fun watch(s: Session) {
         val k = key(s.dir)
         var failures = 0
         // 首轮不挂：0 秒超时立刻问服务器（打开时不再等服务器，第一次拉取就在这里，2026-11-24）
         var first = true
         catchUpWhileOpen(s)
+        adoptNoteSourcesWhileOpen(s)
         while (!s.stopped) {
             try {
                 val ep = endpoint(s.ctx, s.dir)
@@ -738,6 +775,7 @@ object ServerSync {
                         val t0 = System.currentTimeMillis()
                         val before = totalChanges(db)
                         val rep = SyncClient.applyPulled(db, s.dir, rows)
+                        SyncConflicts.record(s.dir, rep.conflictList.map { SyncConflicts.fromPull(db, it) })
                         SyncDirty.settle(db, t0)      // 拉下来写的行照样复查一遍，但不算「用户在写」、不推迟推送
                         SyncClient.setPulledRev(db, head)
                         val newImages = rows.any { it.table == "image" && !it.deleted }

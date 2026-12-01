@@ -993,9 +993,11 @@ class ReaderDrawer(private val a: Activity) {
                     orientation = LinearLayout.HORIZONTAL
                     gravity = Gravity.CENTER_VERTICAL
                     openBadge(n.open)?.let { addView(it) }
-                    addView(Ui.iconButton(a, R.drawable.ic_more, a.getString(R.string.md_more), Ui.onVariant(a)) {
-                        onNoteMore(n.path)
-                    })
+                    if (!n.readOnly) {
+                        addView(Ui.iconButton(a, R.drawable.ic_more, a.getString(R.string.md_more), Ui.onVariant(a)) {
+                            onNoteMore(n.path)
+                        })
+                    }
                 }
                 PadPanels.iconRow(a, R.drawable.ic_note, n.title, Ui.onSurface(a), trailing) {
                     onOpenNote(n.path)

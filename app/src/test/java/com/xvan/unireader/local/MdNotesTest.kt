@@ -105,4 +105,48 @@ class MdNotesTest {
         assertEquals("d/a-3.md", MdNotes.availablePath("d/a.md", setOf("d/a.md", "d/a-2.md")))
         assertEquals("a-b-c", MdNotes.safeFileName("a/b:c"))
     }
+
+    // ---------- 引用目录的服务器镜像（`../docs/MARKDOWN-NOTES-PLAN.md §26`） ----------
+
+    @Test
+    fun 镜像笔记的身份与文件() {
+        val ws = java.io.File("/tmp/ws")
+        val rel = MdNotes.mirrorRel("SRC1") + "/数学/极限.md"
+        assertEquals("../NotesMirror/SRC1/数学/极限.md", rel)
+        assertTrue(MdNotes.isMirror(rel))
+        assertTrue(!MdNotes.isMirror("数学/极限.md"))
+        assertEquals("不经 Notes/..", java.io.File(ws, "NotesMirror/SRC1/数学/极限.md"), MdNotes.file(ws, rel))
+        assertEquals(java.io.File(ws, "Notes/a.md"), MdNotes.file(ws, "a.md"))
+        assertEquals("极限", MdNotes.Item(rel).title)
+    }
+
+    @Test
+    fun 镜像里的链接解析_重名内建优先() {
+        val m = MdNotes.Mirror("SRC1", "外部", scanOf(listOf("数学/极限.md", "独有.md"), listOf("attachments/图.png")))
+        val idx = MdNotes.Index(scanOf(listOf("极限.md")), listOf(m))
+        assertEquals("重名内建优先", "极限.md", idx.note("极限"))
+        assertEquals("镜像里的源内路径", "../NotesMirror/SRC1/数学/极限.md", idx.note("数学/极限"))
+        assertEquals("../NotesMirror/SRC1/独有.md", idx.note("独有"))
+        assertEquals("../NotesMirror/SRC1/attachments/图.png", idx.file("图.png"))
+        assertEquals("../NotesMirror/SRC1/attachments/图.png", idx.file("attachments/图.png"))
+    }
+
+    @Test
+    fun 扫镜像目录() {
+        val ws = java.io.File(System.getProperty("java.io.tmpdir"), "mdmirror-${System.nanoTime()}").apply { mkdirs() }
+        try {
+            java.io.File(ws, "NotesMirror/SRC1/sub").mkdirs()
+            java.io.File(ws, "NotesMirror/SRC1/sub/a.md").writeText("A")
+            java.io.File(ws, "NotesMirror/EMPTY").mkdirs()
+            val src = com.xvan.unireader.local.server.NoteSync.RefSource("SRC1", "", listOf("/Users/x/Vault/"))
+            val empty = com.xvan.unireader.local.server.NoteSync.RefSource("EMPTY", "空", emptyList())
+            val bad = com.xvan.unireader.local.server.NoteSync.RefSource("../x", "坏", emptyList())
+            val ms = MdNotes.scanMirrors(ws, listOf(src, empty, bad))
+            assertEquals("没有笔记的、id 不安全的都不算", listOf("SRC1"), ms.map { it.id })
+            assertEquals("没名字用路径末段", "Vault", ms[0].name)
+            assertEquals(listOf("sub/a.md"), ms[0].scan.notes.map { it.relPath })
+        } finally {
+            ws.deleteRecursively()
+        }
+    }
 }

@@ -1717,7 +1717,7 @@ open class PageCanvasView @JvmOverloads constructor(
     private var noteTypeIconMap: Map<String, Drawable> = emptyMap()
 
     /**
-     * 注入笔记类型的配色与图标（模式1 从 `meta.note_types` 读；模式2 不注入 = 一律通用）。
+     * 注入笔记类型的配色与图标（模式1 从 `meta.note_types` 读；模式2 用 Mac 在 `notes` 尾部带下来的，老 Mac 不带 = 一律通用）。
      * key 一律**大写**的 type_id（同库层 `noteTypeColors` 的口径，Mac 写的是大写 UUID）。
      */
     fun setNoteTypes(rgb: Map<String, IntArray>, icons: Map<String, Drawable>) {

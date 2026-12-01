@@ -160,3 +160,14 @@
   ③ `input stylus swipe` 的终点只走到全程 ~80%（短行程更夸张），靠日志打实际归一化框来对；
   ④ 长按类手势（环形选笔盘）用分次 `input stylus motionevent`（DOWN → 宿主机 sleep → MOVE → UP），
   swipe 会被判成「在画」而取消长按。手势一律用 `input stylus`（手指在画布里是平移/捏合）。
+- **引用目录镜像的笔记路径带 `../` 前缀，文件一律经 `MdNotes.file` 取**（2026-12-01，`../../../docs/MARKDOWN-NOTES-PLAN.md §26`）：
+  镜像笔记的身份是 `../NotesMirror/<源 id>/<源内路径>`。拼成 `File(<工作区>/Notes, rel)` 在工作区里**没有 `Notes/` 目录**时打不开
+  （内核解析 `Notes/..` 要求 `Notes` 存在），只有服务器镜像、没有内建笔记的工作区就会「点开显示已不在」。另外 Agent 工具按 `Notes/` 的
+  canonical 路径做越界检查，镜像路径天然过不去——这正是「Agent 不能改镜像」的保证，别为了让 Agent 读镜像把检查放宽成能写。
+- **同步冲突报告的「哪本书 / 哪篇笔记」必须在库还开着时查**（2026-12-01，`local/server/SyncConflicts`）：冲突一记下就把书名 / 路径查好存进
+  `sync-conflicts.json`，别存行 id 等看报告时再查——那时这一行可能已被删（「一边删了」那种冲突留下的就是删除），关闭后那一轮也已关库。
+  拉取冲突的 `MirrorDiff.Conflict.note` 措辞是离线镜像的（「硬盘上」），服务器同步里别直接显示它，按 `kind` + `kept` 自己说（`SyncConflicts.describe`）。
+- **往同步白名单里加新的 `meta` 键，老缓存的基线里没有它**（2026-12-01，`note_sources`）：本机那份会被当成「本机新加」推上去，与服务器现状按「两边都加了」处理
+  （`note_sources` 会被合并，把别的设备已取消的目录并回来）；而且旧版拉取跳过白名单外的键、修订号照样往前记，服务器上这一行的改动平板再也拉不到。
+  照 `SyncClient` 里 `note_sources` 那组做：没基线不推、拉到就采用、一次都没拉到就从修订号 0 专门拉一遍。合并后写出的 JSON 必须与 Mac `JSONSerialization`
+  逐字节一致（键排序、`/` 不转义），别用 `org.json` 写（它转义 `/`、键不排序），否则两端指纹永远对不上、每轮都当成又改了。

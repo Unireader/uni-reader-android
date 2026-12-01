@@ -21,7 +21,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * 字节级一致性测试：对照 spike/wire-vectors-swift.txt 的**全部 126 条** canonical 向量。
+ * 字节级一致性测试：对照 spike/wire-vectors-swift.txt 的**全部 127 条** canonical 向量。
  * 每条向量对应的 canonical 消息值见 spike/wire-codec-test.swift 的 canonical 表（行号一一对应）；
  * Swift 那张表只允许在末尾追加新消息，故行号恒定（往中间插会静默错位掉整套跨语言凭据）。
  * 编码类断言 encode 结果逐字节等于 hex；解码类断言 decode(hex) 的字段正确。
@@ -719,10 +719,42 @@ class WireCodecTest {
         assertNull(WireCodec.decode(unhex(VECTORS[124]).let { it.copyOf(it.size - 3) }))
     }
 
+    @Test
+    fun decodeNotesTail() {
+        // #127 列表之后的尾部：aw / ah / typeId / r,g,b / icon
+        val full = unhex(VECTORS[126])
+        val m = WireCodec.decode(full) as WireCodec.Msg.Notes
+        assertEquals(2, m.list.size)
+        val a = m.list[0]
+        assertEquals("N-1", a.id)
+        assertEquals(2L, a.page)
+        assertEquals("批注", a.text)
+        assertEquals(0.5f, a.aw, 0f)                                        // 选区注解：图钉挪到行末右侧
+        assertEquals("0A1B2C3D-0000-0000-0000-000000000001", a.typeId)
+        val b = m.list[1]
+        assertEquals(TextNote("n2", 3, 0.125f, 0.75f, "点", NOTE_HOVER), b)  // 点注解：aw 0、没有类型
+        assertEquals(
+            mapOf("0A1B2C3D-0000-0000-0000-000000000001" to NoteLook(255, 59, 48, "exclamationmark.triangle")),
+            m.types,
+        )
+        // 老 Mac 的帧（没有尾部）：同一份列表、aw 0、没有类型。尾部前面那段 = #80 那种老格式的字节，
+        // 旧平板读完 n 条就停 —— 新 Mac 配旧平板不错位
+        val tailLen = 2 * (4 + 4 + 2 + 3 + 2) + 36 + 24                     // 两条定长部分 + typeId 36 字节 + icon 24 字节
+        val old = WireCodec.decode(full.copyOf(full.size - tailLen)) as WireCodec.Msg.Notes
+        assertEquals(listOf("N-1", "n2"), old.list.map { it.id })
+        assertTrue(old.list.all { it.aw == 0f && it.typeId == null })
+        assertTrue(old.types.isEmpty())
+        // 尾部残缺：整段不认，不连累列表
+        val cut = WireCodec.decode(full.copyOf(full.size - 1)) as WireCodec.Msg.Notes
+        assertEquals(2, cut.list.size)
+        assertTrue(cut.list.all { it.aw == 0f && it.typeId == null })
+        assertTrue(cut.types.isEmpty())
+    }
+
     /** 行号即凭据：表长变了说明上游 canonical 表动过，先核对再改这里（往中间插会整套错位） */
     @Test
     fun vectorTableSize() {
-        assertEquals(126, VECTORS.size)
+        assertEquals(127, VECTORS.size)
     }
 
     @Test
@@ -735,7 +767,7 @@ class WireCodecTest {
     }
 
     companion object {
-        /** spike/wire-vectors-swift.txt 原样 126 行（只在末尾追加，行号即 canonical 表序号） */
+        /** spike/wire-vectors-swift.txt 原样 127 行（只在末尾追加，行号即 canonical 表序号） */
         val VECTORS = listOf(
             "010600616263313233",
             "02000000000000",
@@ -892,6 +924,8 @@ class WireCodecTest {
             // #125~#126 高亮 / 选区批注标记（`../docs/PROTOCOL.md §4.11`）：marks(0x64) 一条下划线高亮 + 一条两行批注 / 空
             "6402000300482d310003000000ffd6280101000000003e0000803e0000003f0000003d03004e2d310100000000ffd126000200cdcccc3dcdcc4c3e9a99993e0ad7a33ccdcccc3d0000803e9a99193e0ad7a33c",
             "640000",
+            // #127 notes 尾部（2026-12-01，`../docs/PROTOCOL.md §4.2`）：有类型的选区批注 + 没类型的点注解
+            "39020003004e2d31020000000000803e0000003f0600e689b9e6b3a80002006e32030000000000003e0000403f0300e782b9010000003f0000803d240030413142324333442d303030302d303030302d303030302d303030303030303030303031ff3b3018006578636c616d6174696f6e6d61726b2e747269616e676c65000000000000000000000000000000",
         )
     }
 }

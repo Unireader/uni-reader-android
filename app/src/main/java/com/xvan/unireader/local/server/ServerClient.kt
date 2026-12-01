@@ -24,7 +24,7 @@ import java.util.concurrent.TimeUnit
  * **全部是阻塞调用**，只在后台线程用。[cancel] 给了的话，每个请求都登记在它上面：取消时正在飞的请求立刻断开，
  * 之后的请求一律抛 [Cancelled]（打开工作区前要先停掉还在跑的那一轮，见 [ServerSync.beforeOpen]）。
  */
-class ServerClient(val baseUrl: String, val token: String?, private val cancel: Cancel? = null) {
+class ServerClient(val baseUrl: String, val token: String?, private val cancel: Cancel? = null) : NoteSync.Remote {
 
     /**
      * 服务器回了错误状态：[status] = HTTP 状态码（[BAD_RESPONSE] / [BAD_ADDRESS] 是本端判的），
@@ -71,7 +71,7 @@ class ServerClient(val baseUrl: String, val token: String?, private val cancel: 
     fun with(cancel: Cancel?) = ServerClient(baseUrl, token, cancel)
 
     /** 这一轮被取消了就抛 [Cancelled]（两次网络之间、动手写库之前问一声） */
-    fun checkCancelled() = cancel?.check()
+    override fun checkCancelled() { cancel?.check() }
 
     companion object {
         private val JSON = "application/json".toMediaType()
@@ -236,7 +236,7 @@ class ServerClient(val baseUrl: String, val token: String?, private val cancel: 
     }
 
     /** 服务器上全部笔记文件的现状（含墓碑）。 */
-    fun listNotes(ws: String): List<NoteSync.Entry> {
+    override fun listNotes(ws: String): List<NoteSync.Entry> {
         val o = JSONObject(send(request("v1/workspaces/$ws/notes"), readTimeoutSec = 60).decodeToString())
         val a = o.getJSONArray("files")
         return (0 until a.length()).map { i ->
@@ -246,16 +246,16 @@ class ServerClient(val baseUrl: String, val token: String?, private val cancel: 
     }
 
     /** 下载一个笔记文件到 [dst]（先写旁边的 `.part`，下完改名）。返回服务器上的修订号。 */
-    fun downloadNote(ws: String, path: String, dst: File): Long {
+    override fun downloadNote(ws: String, path: String, dst: File): Long {
         val r = download(request("v1/workspaces/$ws/note", "path" to path), dst) ?: throw Failure(0, "no response")
         return r.header(REV_HEADER)?.toLongOrNull() ?: throw Failure(0, "no revision header")
     }
 
     /** 整份上传一个笔记文件。[base] = 上次同步时看到的修订号（本机新建传 0）。 */
-    fun putNote(ws: String, path: String, base: Long, file: File): NoteWrite =
+    override fun putNote(ws: String, path: String, base: Long, file: File): NoteWrite =
         noteWrite(request("v1/workspaces/$ws/note", "path" to path, "base" to base.toString()).put(file.asRequestBody(OCTET)))
 
-    fun deleteNote(ws: String, path: String, base: Long): NoteWrite =
+    override fun deleteNote(ws: String, path: String, base: Long): NoteWrite =
         noteWrite(request("v1/workspaces/$ws/note", "path" to path, "base" to base.toString()).delete())
 
     private fun noteWrite(b: Request.Builder): NoteWrite = call(b.build(), readTimeoutSec = 300).use { r ->

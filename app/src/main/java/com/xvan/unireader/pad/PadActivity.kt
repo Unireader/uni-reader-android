@@ -28,6 +28,7 @@ import android.widget.TextView
 import android.widget.Toast
 import com.google.zxing.integration.android.IntentIntegrator
 import com.xvan.unireader.R
+import com.xvan.unireader.local.NoteTypeIcons
 import com.xvan.unireader.shared.BookmarkItem
 import com.xvan.unireader.shared.Layer
 import com.xvan.unireader.shared.NewBoardSheet
@@ -1557,9 +1558,25 @@ class PadActivity : Activity(), MacClient.Callback, PadView.Listener {
         )
     }
 
-    override fun onNotes(list: List<TextNote>) = runOnUiThread {
+    /**
+     * 文字笔记全量镜像。图钉的类型色 / 图标跟着这一份一起到（`notes` 尾部，Mac 已按它图钉的规则选好），
+     * 注入方式同模式1（`setNoteTypes`，SF Symbol 名 → 本端 `ic_*` 走 [NoteTypeIcons]）；老 Mac 不发 = 空表 = 一律通用暖黄。
+     * 选区注解的 `aw > 0` 也来自尾部，有了它基类就把图钉挪到行末右侧。
+     */
+    override fun onNotes(list: List<TextNote>, types: Map<String, NoteLook>) = runOnUiThread {
+        // notes 发得很勤（框选挪动、每次增删改），类型没变就别重建图标
+        if (types != noteLooks) {
+            noteLooks = types
+            padView.setNoteTypes(
+                types.mapValues { (_, t) -> intArrayOf(t.r, t.g, t.b) },
+                NoteTypeIcons.resolve(this, types.mapValues { (_, t) -> t.icon }),
+            )
+        }
         padView.setNotes(list)
     }
+
+    /** 上一次注入画布的笔记类型样子（[onNotes] 去重用） */
+    private var noteLooks: Map<String, NoteLook> = emptyMap()
 
     /**
      * 高亮与选区批注的标记（`marks` 0x64）：Mac 的页图不带这一层，平板按模式1 同一套画法自己画。

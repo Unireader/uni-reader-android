@@ -9,10 +9,25 @@ import java.text.Normalizer
  * 扫 `<工作区>/Notes/`、建多级目录树、`[[…]]` 按名字解析、显示用的 Markdown 转换。
  *
  * 🔴 **任何自动维护都不改笔记正文**（红线 9）：这里的转换只产生**显示用的副本**，写回文件的永远是用户自己编辑的原文。
- * 本端只做内建源 `Notes/`；Mac 上「引用的外部目录」存的是 Mac 的绝对路径，平板上不存在（见 [referencedNames]）。
+ * 内建源 `Notes/` 可读可写；Mac 上「引用的外部目录」存的是 Mac 的绝对路径，平板上不存在——服务器工作区里由同步把它的
+ * 只读镜像拉到 `NotesMirror/<源 id>/`（`server/NoteSync`），这里按 [Mirror] 扫出来，身份是带 [MIRROR_REL] 前缀的相对路径
+ * （`../NotesMirror/<id>/数学/极限.md`：以 `.` 开头，内建笔记的路径不可能是这样，两者不会撞；`../MARKDOWN-NOTES-PLAN.md §26`）。
  */
 object MdNotes {
     const val DIR = "Notes"
+
+    /** 引用目录服务器镜像里的笔记：身份 = 这个前缀 + 源 id + `/` + 源内相对路径（相对 `Notes/` 往上一级正好是镜像目录）。 */
+    const val MIRROR_REL = "../NotesMirror/"
+
+    fun isMirror(rel: String): Boolean = rel.startsWith(MIRROR_REL)
+
+    /** 镜像的身份前缀（也是侧栏里那一组的目录路径）：`../NotesMirror/<id>`。 */
+    fun mirrorRel(id: String): String = MIRROR_REL + id
+
+    /** 一个引用目录的只读镜像：[scan] 里的路径是源内相对路径（不带前缀）。 */
+    class Mirror(val id: String, val name: String, val scan: Scan) {
+        val prefix: String get() = mirrorRel(id) + "/"
+    }
 
     /** 一篇笔记：源内相对路径（`数学/极限.md`）+ 标题（文件名去扩展名，Obsidian 的惯例） */
     data class Item(val relPath: String) {
@@ -37,11 +52,28 @@ object MdNotes {
 
     fun root(ws: File) = File(ws, DIR)
 
-    fun file(ws: File, relPath: String) = File(root(ws), relPath)
+    /** 笔记 / 附件的文件（镜像里的不经 `Notes/..`：工作区里没有 `Notes/` 时那样拼的路径打不开）。 */
+    fun file(ws: File, relPath: String) =
+        if (isMirror(relPath)) File(ws, relPath.removePrefix("../")) else File(root(ws), relPath)
 
     /** 走一遍 `Notes/`（跳过 `.` 开头的与 `trash`，同 Mac `MarkdownImport.walk`）；不读正文 */
-    fun scan(ws: File): Scan {
-        val base = root(ws)
+    fun scan(ws: File): Scan = scanDir(root(ws))
+
+    /** 镜像目录 `<工作区>/NotesMirror/<id>/`（同 `server/NoteSync.mirrorDir`）。 */
+    fun mirrorDir(ws: File, id: String) = File(ws, "NotesMirror/$id")
+
+    /**
+     * 引用目录的镜像：[sources] 里本机有镜像目录的那些（平板上打不开外部目录，只看镜像；同 Mac `NoteRoot.rootURL` 本机没有才读镜像）。
+     * 镜像里一篇笔记都没有的不算（还没同步下来 / 服务器上没有），由调用方当「不在这台平板上」提一句。
+     */
+    fun scanMirrors(ws: File, sources: List<com.xvan.unireader.local.server.NoteSync.RefSource>): List<Mirror> =
+        sources.filter { com.xvan.unireader.local.server.NoteSync.isSafeSourceId(it.id) }.mapNotNull { src ->
+            val sc = scanDir(mirrorDir(ws, src.id))
+            if (sc.notes.isEmpty()) null
+            else Mirror(src.id, src.name.ifEmpty { src.paths.firstOrNull()?.trimEnd('/')?.substringAfterLast('/').orEmpty().ifEmpty { src.id } }, sc)
+        }
+
+    private fun scanDir(base: File): Scan {
         val notes = ArrayList<Item>()
         val files = ArrayList<String>()
         val dirs = ArrayList<String>()
@@ -83,22 +115,13 @@ object MdNotes {
         return top
     }
 
-    /** Mac 上引用的外部目录（`meta.note_sources`，`kind == reference`）的名字——平板上打不开，只列出来说一声 */
-    fun referencedNames(metaJson: String?): List<String> = runCatching {
-        val a = org.json.JSONArray(metaJson ?: return emptyList())
-        (0 until a.length()).mapNotNull { i ->
-            val o = a.optJSONObject(i) ?: return@mapNotNull null
-            if (o.optString("kind") != "reference") null else o.optString("name").ifEmpty { o.optString("path") }
-        }
-    }.getOrDefault(emptyList())
-
     // ---------- 名字解析（Mac `NoteIndex`） ----------
 
     /**
      * `[[…]]` / `![[…]]` 的解析表。名字的次序同 Mac：① 标题精确 → ② 相对路径去扩展名 → ③ 带扩展名的写法 →
      * ④ 路径对不上时退回末段文件名 → ⑤ 忽略大小写；重名取相对路径字典序最小的那篇（稳定、可预期）。
      */
-    class Index(scan: Scan) {
+    class Index(scan: Scan, mirrors: List<Mirror> = emptyList()) {
         private val exact = HashMap<String, String>()
         private val folded = HashMap<String, String>()
         private val files = HashMap<String, String>()
@@ -114,6 +137,20 @@ object MdNotes {
                 if (k !in files) files[k] = f
                 val name = norm(f.substringAfterLast('/'))
                 if (name !in filesByName) filesByName[name] = f
+            }
+            // 镜像里的笔记排在内建的后面（重名时内建优先）；源内相对路径也认（`[[数学/极限]]` 在镜像自己里面写的就是这样）
+            for (m in mirrors.sortedBy { it.id }) {
+                for (n in m.scan.notes.sortedBy { it.relPath }) {
+                    val full = m.prefix + n.relPath
+                    add(n.title, full)
+                    add(dropExt(n.relPath), full)
+                }
+                for (f in m.scan.files) {
+                    val k = norm(f)
+                    if (k !in files) files[k] = m.prefix + f
+                    val name = norm(f.substringAfterLast('/'))
+                    if (name !in filesByName) filesByName[name] = m.prefix + f
+                }
             }
         }
 

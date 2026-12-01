@@ -72,5 +72,6 @@ object DocGroups {
  * 整棵目录树**先序摊平**传过来（目录在前、笔记在后），[depth] 是缩进层级；目录的展开 / 收起由抽屉自己记。
  * [path] = 源内相对路径（目录 `数学` / 笔记 `数学/极限.md`），原样回传给宿主。
  */
-data class NoteNode(val path: String, val title: String, val depth: Int, val isFolder: Boolean, val open: Boolean)
+/** [readOnly] = 服务器镜像里的（引用目录的只读副本）：不给「更多」（改名 / 删除）。 */
+data class NoteNode(val path: String, val title: String, val depth: Int, val isFolder: Boolean, val open: Boolean, val readOnly: Boolean = false)
 

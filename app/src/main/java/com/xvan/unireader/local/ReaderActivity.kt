@@ -1793,6 +1793,10 @@ class ReaderActivity : Activity() {
     }
 
     private fun showMdNoteMenu(rel: String) {
+        if (MdNotes.isMirror(rel)) {   // 服务器镜像只读：没有改名 / 删除（抽屉里本来也不给「更多」）
+            Toast.makeText(this, getString(R.string.md_mirror_tip), Toast.LENGTH_SHORT).show()
+            return
+        }
         Sheet(this).title(md.titleOf(rel))
             .action(getString(R.string.md_delete)) {
                 Sheet(this).title(getString(R.string.md_delete_confirm, md.titleOf(rel)))
@@ -2425,6 +2429,8 @@ class ReaderActivity : Activity() {
         if (queue == null || workspace == null) return
         val tables = rows.map { it.table }.toSet()
         if (tables.any { it in setOf("document", "variant", "location", "meta") }) refreshDrawerLibrary()
+        // 引用的笔记目录列表变了：重扫笔记（服务器镜像那几组跟着变，`../docs/MARKDOWN-NOTES-PLAN.md §26`）
+        if (rows.any { it.table == "meta" && it.rowId == com.xvan.unireader.local.mirror.MirrorDiff.NOTE_SOURCES_KEY }) md.refresh { pushDrawerLibrary() }
         if (tables.any { it.startsWith("board_") }) {
             refreshBoards()
             // 眼前这篇整篇重读；背景里留着的那几份记下，切回来再读

@@ -56,7 +56,8 @@ class MacClient(
         fun onLibrary(ws: String, list: List<WireCodec.LibEntry>)
         fun onToc(docId: String, list: List<WireCodec.TocEntry>)
         fun onBookmarks(docId: String, list: List<WireCodec.BookmarkEntry>)
-        fun onNotes(list: List<TextNote>)
+        /** [types]：笔记类型 → 图钉底色与图标（大写 type_id；老 Mac 不发 = 空） */
+        fun onNotes(list: List<TextNote>, types: Map<String, NoteLook>)
         fun onLayers(active: Int, list: List<Layer>)
         fun onRadial(m: WireCodec.Msg.Radial)
         fun onPressRing(m: WireCodec.Msg.PressRing)
@@ -175,7 +176,7 @@ class MacClient(
             is WireCodec.Msg.Library -> cb.onLibrary(m.ws, m.list)
             is WireCodec.Msg.Toc -> cb.onToc(m.docId, m.list)
             is WireCodec.Msg.Bookmarks -> cb.onBookmarks(m.docId, m.list)
-            is WireCodec.Msg.Notes -> cb.onNotes(m.list)
+            is WireCodec.Msg.Notes -> cb.onNotes(m.list, m.types)
             is WireCodec.Msg.Layers -> cb.onLayers(m.active, m.list)
             is WireCodec.Msg.Radial -> cb.onRadial(m)
             is WireCodec.Msg.PressRing -> cb.onPressRing(m)

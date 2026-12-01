@@ -63,6 +63,7 @@ object ServerSyncIO {
                     checkCancelled = { client.checkCancelled() },
                     step = step,
                 )
+                SyncConflicts.record(folder, rep.pull.conflictList.map { SyncConflicts.fromPull(db, it) })
                 downloadMissingImages(db, folder, client, wid)
                 step("补图片")
                 downloadMissingWebFiles(folder, webFileHashes(db), client, wid)
@@ -119,6 +120,8 @@ object ServerSyncIO {
                 // 旧版时跳过的新表（网页）补一次：清基线 + 补拉，**在推之前**（`SyncClient.catchUp`）
                 SyncClient.catchUp(db, folder) { since -> SyncWire.decodePullResponse(client.pull(wid, since)) }
                 step("补拉")
+                // 引用的笔记目录列表第一次同步：以服务器为准（`SyncClient.adoptNoteSources`），也在推之前
+                if (SyncClient.adoptNoteSources(db, folder) { since -> SyncWire.decodePullResponse(client.pull(wid, since)) }) step("采用服务器的引用目录")
                 val rep = SyncClient.round(
                     db, folder,
                     beforePush = { changes ->
@@ -129,6 +132,12 @@ object ServerSyncIO {
                     pull = { since -> SyncWire.decodePullResponse(client.pull(wid, since)) },
                     checkCancelled = { client.checkCancelled() },
                     step = step,
+                )
+                // 冲突报告（`SyncConflicts`）：库还开着时查好「哪本书 / 哪篇笔记」
+                SyncConflicts.record(
+                    folder,
+                    rep.push?.conflicts.orEmpty().map { SyncConflicts.fromPush(db, it) } +
+                        rep.pull.conflictList.map { SyncConflicts.fromPull(db, it) },
                 )
                 downloadMissingImages(db, folder, client, wid)
                 step("补图片")
@@ -142,6 +151,7 @@ object ServerSyncIO {
             val notes = NoteSync.sync(folder, client, wid, deviceName(), full = true)
             step("笔记文件")
             logNotes(folder, notes, "closed")
+            SyncConflicts.record(folder, notes.conflictPairs.map { SyncConflicts.fromNoteCopy(it.first, it.second) })
         }
 
     /** 冲突副本文件名里的设备名。 */

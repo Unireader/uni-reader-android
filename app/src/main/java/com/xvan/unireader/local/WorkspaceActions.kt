@@ -13,6 +13,7 @@ import com.xvan.unireader.local.server.ServerSync
 import com.xvan.unireader.local.server.ServerSyncIO
 import com.xvan.unireader.local.server.ServerUi
 import com.xvan.unireader.local.server.SyncClient
+import com.xvan.unireader.local.server.SyncConflicts
 import com.xvan.unireader.local.server.SyncDeleteGuard
 import com.xvan.unireader.local.store.LibDocument
 import com.xvan.unireader.local.store.LibraryStore
@@ -81,7 +82,10 @@ class WorkspaceActions(private val a: Activity, private val host: Host) {
         val url = i.serverUrl
         if (url != null) {
             val label = ServerAccounts.find(a, i.serverId, url)?.label ?: url.substringAfter("://")
-            return ServerUi.statusLine(a, label, ServerSync.status(ws))
+            val line = ServerUi.statusLine(a, label, ServerSync.status(ws))
+            // 有没看过的同步冲突：接在后面说一声，点这一行就是看报告（`SyncConflicts`）
+            val n = SyncConflicts.unseen(ws)
+            return if (n > 0) line + " · " + a.getString(R.string.srv_cf_status, n) else line
         }
         val parts = listOfNotNull(
             if (i.isMirror) a.getString(R.string.ws_is_mirror) else null,
@@ -90,12 +94,48 @@ class WorkspaceActions(private val a: Activity, private val host: Host) {
         return parts.joinToString(" · ").ifEmpty { null }
     }
 
-    /** 点状态那一行：服务器工作区 = 立即同步（删得太多先问那种情况 = 弹确认） */
+    /** 点状态那一行：服务器工作区 = 立即同步（删得太多先问那种情况 = 弹确认；有没看过的同步冲突 = 看冲突报告） */
     fun statusClicked() {
         val ws = host.workspace ?: return
         if (info?.serverUrl == null) return
         val st = ServerSync.status(ws)
-        if (st is ServerSync.Status.NeedsConfirm) confirmServerDeletes(ws, st.excess) else ServerSync.syncNow(a, ws)
+        when {
+            st is ServerSync.Status.NeedsConfirm -> confirmServerDeletes(ws, st.excess)
+            SyncConflicts.unseen(ws) > 0 -> showConflicts()
+            else -> ServerSync.syncNow(a, ws)
+        }
+    }
+
+    // ---------- 同步冲突报告（`SyncConflicts`，同 Mac 工作区菜单「同步冲突（N）…」） ----------
+
+    /**
+     * 列出每一处冲突（新的在上）：哪种东西、哪本书 / 哪篇笔记、怎么回事、留了哪一份；笔记正文冲突写出副本叫什么。
+     * 打开即把显示的这些记成已读；「清除已读」清掉它们（看的时候新来的留着）。
+     */
+    fun showConflicts() {
+        val ws = host.workspace ?: return
+        val list = SyncConflicts.entries(ws)
+        val box = LinearLayout(a).apply { orientation = LinearLayout.VERTICAL }
+        if (list.isEmpty()) box.addView(Ui.body(a, a.getString(R.string.srv_cf_none)))
+        val fmt = java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT, java.text.DateFormat.SHORT)
+        for (e in list.asReversed()) {
+            box.addView(
+                LinearLayout(a).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(0, Ui.dp(a, 8), 0, Ui.dp(a, 8))
+                    addView(Ui.title(a, SyncConflicts.describe(a, e), 15f))
+                    val time = fmt.format(java.util.Date(e.at)) + if (e.seen) "" else " · " + a.getString(R.string.srv_cf_new)
+                    addView(Ui.body(a, time).apply { textSize = 12f })
+                },
+            )
+        }
+        val sheet = Sheet(a).size(560, 0.7f).title(a.getString(R.string.srv_cf_title))
+        if (list.isNotEmpty()) {
+            sheet.subtitle(a.getString(R.string.srv_cf_subtitle))
+            sheet.action(a.getString(R.string.srv_cf_clear)) { SyncConflicts.clearSeen(ws) }
+        }
+        sheet.content(box).action(a.getString(R.string.act_done), primary = true).show()
+        SyncConflicts.markSeen(ws, list.map { it.id }.toSet())
     }
 
     // ---------- 工作区「更多」 ----------
@@ -123,6 +163,8 @@ class WorkspaceActions(private val a: Activity, private val host: Host) {
                 sheet.title(a.getString(R.string.srv_workspace_title))
                 statusLine()?.let { sheet.subtitle(it) }
                 item(R.drawable.ic_redo, a.getString(R.string.srv_sync_now)) { ServerSync.syncNow(a, ws) }
+                val conflicts = SyncConflicts.entries(ws).size
+                if (conflicts > 0) item(R.drawable.ic_warn, a.getString(R.string.srv_cf_menu, conflicts)) { showConflicts() }
                 if (!ServerSyncIO.isInCachesFolder(ws)) {
                     item(R.drawable.ic_folder, a.getString(R.string.srv_detach)) {
                         ServerUi.confirmDetach(a, ws, name) { host.reopen() }

@@ -79,8 +79,9 @@
   🔴 **`MODE_TEXT=4` 不进 `PadConst.MODE_LABELS`**：那张表是线上契约（`../../../docs/PROTOCOL.md §4.1` 的
   `mode` u8 只有 0..3），模式1 用 `LOCAL_MODE_LABELS`，模式2 循环碰不到第五档。
   **模式2 的划字刻意没做，方案已备**——要做先读 `../../../docs/ANDROID-MODE2-PLAN.md §9`
-  （选定「平板本地判定、Mac 只执行动作」；方案里预留的 `0x52 textLayer`/`0x53 textAct` 已被画板的 `boards`/`boardOpen` 占用，做时要另选编号，
-  顺带给 `notes` 补 `aw`/类型色）。
+  （选定「平板本地判定、Mac 只执行动作」；方案里预留的 `0x52 textLayer`/`0x53 textAct` 已被画板的 `boards`/`boardOpen` 占用，做时要另选编号）。
+  `notes` 补 `aw`/类型色那半 2026-12-01 已做（方案 §10）：`notes` 列表之后的可选尾部，`WireCodec.decodeNotesTail` 解、
+  `PadActivity.onNotes` 照模式1 调 `setNoteTypes`；🔴 带列表的消息加字段只许加在整张列表之后（逐条追加旧端会错位）。
 - 模式1 的阅读界面 = 「一个工作区」的多标签页（`ReaderActivity` + `DocTabsBar` + `TabSet`）：
   一个工作区一份 `LibraryStore`+`StoreQueue` 全部标签页共用，标签页懒装载、LRU 只保活 3 篇。
 - **画板笔记（v16，2026-09-26，`../../../docs/BOARD-NOTE-PLAN.md`）**＝工作区里独立的无限白板，整页就是一张草稿纸
@@ -251,11 +252,23 @@
   · 图片笔记（kind=6，`../../../docs/IMAGE-NOTE-PLAN.md`）：存图 `local/ImageAssets`（同 Mac：四种格式原样、其它 / 超 4096 转 PNG、EXIF 转正）、
   画在 `LocalCanvasView`（图钉 + 气泡 + 缩略图缓存）、截取 = `beginSnip` 拖框 → `PdfSource.renderRegion`（按页重渲染，不截屏）。
   引用计数数 note kind=6 + board_item kind=2（本端解 payload，不用 `json_extract`），开工作区对账 + 清 30 天（回收站引用着的不清）。
-- **Markdown 笔记（2026-10-29，`../../../docs/MARKDOWN-NOTES-PLAN.md`）**：只做内建 `Notes/`（Mac 引用的外部目录存的是 Mac 绝对路径，只在抽屉里提一句）。
+- **Markdown 笔记（2026-10-29，`../../../docs/MARKDOWN-NOTES-PLAN.md`）**：可写的只有内建 `Notes/`；Mac 引用的外部目录存的是 Mac 绝对路径，
+  服务器工作区里看它的只读镜像（2026-12-01，见下一条「引用目录镜像」），连镜像都没有的只在抽屉里提一句名字。
   纯逻辑 `local/MdNotes`（扫描跳过 `.` 开头与 `trash`、多级树、`[[…]]` 解析次序同 Mac `NoteIndex`、显示用转换：`[[目标|别名]]` →
   `[别名](uniwiki:目标)`，单独一行的 `![[图]]` 画成图）；界面 `local/MdNoteController`（阅读 / 编辑两态，停手 0.8 秒 / 切走 / 退后台存）；
   标签 docId = `md:<相对路径>`（`TabSet.MD_PREFIX`）；`md_doc` 只当扫描缓存对账。🔴 **只写用户在编辑框里改的**（红线 9），文件已不在就不存；
   删除 = 挪进 `Notes/.trash/`（Obsidian 的回收站目录，两端扫描都跳过），不进 `Trash/`（Mac 不认那种条目）。
+- **引用目录的服务器镜像（2026-12-01，`../../../docs/MARKDOWN-NOTES-PLAN.md §26`，↔ Mac `ServerNoteSync.publishMirror / subscribeMirror`）**：
+  同步在 `local/server/NoteSync.syncMirror`（完整一轮里，引用源从库里 `meta.note_sources` 只读短连接读：某条路径在平板上是目录 → 发布，否则订阅，
+  拉到 `<工作区>/NotesMirror/<源 id>/`，只拉不推）；界面 `MdNotes.scanMirrors` → `MdNoteController.mirrors`，抽屉里每个源一组
+  「名字 ↗（服务器镜像，只读）」（`NoteNode.readOnly`：没有「更多」）。镜像笔记的身份 = `MdNotes.MIRROR_REL` 前缀 `../NotesMirror/<id>/<源内路径>`
+  （标签 docId 照旧 `md:` + 它）；文件一律走 `MdNotes.file`（别拼 `File(Notes, rel)`：工作区里没有 `Notes/` 时 `..` 解析不了）。
+  打开的镜像笔记没有编辑键、顶上写「服务器镜像 · 只读」；存盘 / 改名 / 删除 / Agent 整份替换在 `MdNoteController` 里一律拒绝。
+  `[[…]]` 解析表 `MdNotes.Index(scan, mirrors)`：镜像排在内建后面（重名内建优先），另认镜像的源内相对路径。
+  Agent 工具（`list_markdown_notes` 等）与全局搜索只看内建 `Notes/`，看不到镜像。
+  引用源列表 `meta.note_sources` 同日起跟着同步（`MirrorFp.syncedMetaKeys`，两端都改 `MirrorDiff.mergeNoteSources` 按目录合并、照 Mac 的 JSON 写法输出）；
+  老缓存第一次同步以服务器为准：没基线不推（`SyncClient.holdBack`）、拉到就采用（`noteSourcesAdoption`）、一次都没拉到就专门拉一遍（`adoptNoteSources`，
+  关闭后那一轮推之前 / 开着时 `ServerSync.adoptNoteSourcesWhileOpen`）；拉到它时 `ReaderActivity.onRemoteRows` 重扫笔记。测试 `NoteSourcesSyncTest`。
 - **笔记里的 callout + 引用里的块公式（2026-11-20，`../../../docs/MARKDOWN-NOTES-PLAN.md §23`，两模式）**：阅读态 `MdDisplay.Segment.Callout`（引用第一行 `[!type]`，类型表
   `MdDisplay.Callouts` 照 Mac 引擎 `QuoteSyntax.swift`）由 `MdRender` 画成类型色淡底 + 竖条 + 粗体标题，`-` / `+` 点标题折叠（只是显示状态，不改正文）；
   颜色只走资源 `R.color.callout_*`（`values-night` 蓝 / 紫亮一档）。`MathText.normalize` 把 `> $$…$$`（单行 / 多行）拆成带 `>` 的 `$$` 三段、callout 标题行改成粗体
@@ -319,11 +332,20 @@
     `ExerciseController.reloadFromRemote`）；删得太多先问（`SyncDeleteGuard` ↔ Mac `Sources/Sync/SyncDeleteGuard.swift`，状态 `NeedsConfirm`，抽屉「书库 → 文档」表头下同步那一行点一下确认）；
     **笔记文件同步** `NoteSync`（↔ Mac `SyncNotes.swift` + `ServerNoteSync.swift` 的内建 `Notes/` 那一半，判定表 `NoteSync.decide` 逐行照抄、`NoteSyncTest`；
     基线 `UniReader/note-sync.json`；完整一轮接在 `ServerSyncIO.closedRound` 后面，开着时 `ServerSync.noteSaved` → 只推、`watch` 见笔记修订号变了 → 完整一轮，
-    `MdNoteController.unsavedSyncPaths` 里那篇绕开）。🔴 红线 9 照旧：冲突时两份都留，别处删了的挪进 `Notes/.trash/`。引用目录镜像没做。
+    `MdNoteController.unsavedSyncPaths` 里那篇绕开）。🔴 红线 9 照旧：冲突时两份都留，别处删了的挪进 `Notes/.trash/`。
+    引用目录镜像 2026-12-01 补上（上面「引用目录的服务器镜像」一条）；网络操作经接口 `NoteSync.Remote`（`ServerClient` 实现，`NoteSyncTest` 用内存假服务器）。
     启动页长按服务器上的工作区 = `ServerUi.workspaceMenu`（下载到本机 / 重命名 / 从服务器删除，删除确认两次、本机那份不动）。
   · 🔴 **要当成单个文件传出去的临时库别开 WAL**（`Db.open(file, wal = false)`）：开着 WAL 时安卓配的是连接池，之后 `PRAGMA journal_mode=DELETE`
     必报 `database is locked`——「上传到服务器…」从写出来起就因此一直失败，2026-11-10 端到端测试第一次真跑才发现（`ServerSyncE2ETest` 现在三条全过）。
-  · 没做：草稿纸内容不实时更新；冲突报告界面（Mac 有）。
+  · **同步冲突报告（2026-12-01，`local/server/SyncConflicts`，↔ Mac 工作区菜单「同步冲突（N）…」/ `ServerSyncCoordinator.conflicts`）**：
+    来源 ① 推送回应的 `conflicts`（`fromPush`）② 拉取三方判定的冲突（`SyncClient.PullReport.conflictList` → `fromPull`，`Side.SOURCE` = 服务器那份）
+    ③ 笔记正文冲突副本（`NoteSync.Report.conflictPairs` → `fromNoteCopy`；Mac 只写日志）。挂在 `ServerSyncIO.openRound / closedRound`、
+    `ServerSync` 开着时的推送记基线 / 拉取应用 / 补拉 / `pullNotes` 这几处，**都在库还开着时**查好「哪本书 / 哪篇笔记」（`SyncConflicts.label`）一起存下。
+    存 `<工作区>/UniReader/sync-conflicts.json`（本机私有，不进库不同步，最多 200 条；Mac 只放内存，平板进程随时被收所以落盘）。
+    界面在 `WorkspaceActions`：抽屉同步那一行（及顶栏同步键的提示）末尾「N 处同步冲突（点这里看）」= 没看过的条数，点一下 = `showConflicts`
+    （删得太多要确认时仍先弹确认）；工作区「更多」里有记录就多一项「同步冲突（N）…」。报告新的在上、每条一句人话 + 时间（没看过的标「新」），
+    打开即把显示的记成已读，「清除已读」清掉它们；记下 / 看过 / 清除都经 `ServerSync.notifyListeners` 让抽屉那一行跟上。
+  · 没做：草稿纸内容不实时更新。
 - **选区批注的图钉位置（2026-11-10）**：payload 可选键 `pin: [x, y]`（页内归一化的图钉中心，Mac 上拖图钉写的；`anchor` / `rects` 含义不变）。
   本端只读：`TextNotePayload.pin` → `TextNote.pin` → `PageCanvasView.noteViewPos`；框选挪 / 缩放选区批注时 `TextNotePayload.mapPin` 让它跟着走。模式2 线上没有。
   · **后台下载 PDF（2026-11-04，`PdfDownloadService`）**：阅读界面点「从服务器下载」走**前台服务**（`dataSync` 类型 + 通知），退到后台 / 锁屏照下，

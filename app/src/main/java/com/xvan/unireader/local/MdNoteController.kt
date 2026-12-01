@@ -36,6 +36,8 @@ import java.io.File
  *   （否则被删 / 被改名的笔记会在旧路径上被凭空建回来，同 Mac `MarkdownDocView.save`）。
  * - 每次切到这篇都重读文件（Mac 那边经离线镜像改过也能看到）；本地还有没存的输入时以本地为准。
  * - 目录扫描 + `md_doc` 对账在 [refresh]（后台扫目录，库队列上对账，同 Mac `refreshNotes`）。
+ * - 引用目录的服务器镜像（[mirrors]，`../docs/MARKDOWN-NOTES-PLAN.md §26`）：抽屉里各占一组「名字 ↗（服务器镜像，只读）」，
+ *   打开的笔记**不给编辑**（同 Mac `isEditable: false`：能看、能点链接），存盘 / 改名 / 删除 / 新建在这里一律拒绝。
  */
 class MdNoteController(private val a: Activity) {
 
@@ -54,6 +56,11 @@ class MdNoteController(private val a: Activity) {
         ellipsize = android.text.TextUtils.TruncateAt.END
     }
     private val modeButton = Ui.textButton(a, "", primary = true) { toggleEdit() }
+    /** 镜像笔记：顶上那一行在编辑键的位置写「服务器镜像 · 只读」 */
+    private val readOnlyTag = Ui.body(a, a.getString(R.string.md_mirror_readonly)).apply {
+        textSize = 13f
+        visibility = View.GONE
+    }
     private val readBox = LinearLayout(a).apply { orientation = LinearLayout.VERTICAL }
     private val readScroll = ScrollView(a).apply { addView(readBox) }
     private val edit = EditText(a).apply {
@@ -78,6 +85,7 @@ class MdNoteController(private val a: Activity) {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
                 addView(titleView, LinearLayout.LayoutParams(0, -2, 1f))
+                addView(readOnlyTag)
                 addView(modeButton)
             },
         )
@@ -118,8 +126,12 @@ class MdNoteController(private val a: Activity) {
         private set
     private var index: MdNotes.Index? = null
 
-    /** Mac 上引用的外部目录名（平板上打不开，抽屉里提一句） */
+    /** Mac 上引用的外部目录名里，平板上连镜像都没有的那些（抽屉里提一句） */
     var referenced: List<String> = emptyList()
+        private set
+
+    /** 引用目录的服务器镜像（只读），扫完一遍才有 */
+    var mirrors: List<MdNotes.Mirror> = emptyList()
         private set
 
     /** 当前开着的那篇（源内相对路径） */
@@ -140,6 +152,7 @@ class MdNoteController(private val a: Activity) {
         ws = dir
         scan = null
         index = null
+        mirrors = emptyList()
         current = null
         shown = null
         if (dir != null) refresh()
@@ -154,23 +167,41 @@ class MdNoteController(private val a: Activity) {
             val idx = MdNotes.Index(s)
             a.runOnUiThread {
                 if (ws !== dir) return@runOnUiThread
-                scan = s
-                index = idx
-                if (q == null) { onTreeChanged(); then?.invoke(); return@runOnUiThread }
+                // 有库时等镜像也扫完再一起换上（中间那一刻 [exists] 认不出镜像里的笔记，会把开着的镜像标签当成没了）
+                if (q == null) { scan = s; index = idx; onTreeChanged(); then?.invoke(); return@runOnUiThread }
                 q.submit("md_doc 对账 ${s.notes.size} 篇", { st ->
                     runCatching { st.reconcileMdDocs(s.notes.associate { it.relPath to it.title }) }
                         .onFailure { Log.w(TAG, "md_doc 对账失败", it) }
                     st.meta("note_sources")
                 }, { meta ->
-                    referenced = MdNotes.referencedNames(meta)
-                    onTreeChanged()
-                    then?.invoke()
+                    // 引用目录：有服务器镜像的扫出来（只读一组），没有的只列名字
+                    val sources = com.xvan.unireader.local.server.NoteSync.parseReferenceSources(meta)
+                    Bg.submit("扫引用目录镜像 ${sources.size} 个") {
+                        val ms = MdNotes.scanMirrors(dir, sources)
+                        val full = MdNotes.Index(s, ms)
+                        a.runOnUiThread {
+                            if (ws !== dir) return@runOnUiThread
+                            scan = s
+                            mirrors = ms
+                            index = full
+                            val have = ms.map { it.id }.toSet()
+                            referenced = sources.filter { it.id !in have }.map { src -> src.name.ifEmpty { src.paths.firstOrNull().orEmpty() } }
+                                .filter { it.isNotEmpty() }
+                            onTreeChanged()
+                            then?.invoke()
+                        }
+                    }
                 })
             }
         }
     }
 
-    fun exists(rel: String): Boolean = scan?.notes?.any { it.relPath == rel } == true
+    fun exists(rel: String): Boolean {
+        if (!MdNotes.isMirror(rel)) return scan?.notes?.any { it.relPath == rel } == true
+        val m = mirrors.firstOrNull { rel.startsWith(it.prefix) } ?: return false
+        val inner = rel.removePrefix(m.prefix)
+        return m.scan.notes.any { it.relPath == inner }
+    }
 
     fun titleOf(rel: String): String = MdNotes.Item(rel).title
 
@@ -186,6 +217,21 @@ class MdNoteController(private val a: Activity) {
             for (n in f.notes) out.add(NoteNode(n.relPath, n.title, depth, false, n.relPath in openRels))
         }
         walk(root, 0)
+        // 镜像：每个引用目录一组（目录行 = 源名字 + 只读说明），里面照样按目录层级，路径带镜像前缀
+        for (m in mirrors) {
+            out.add(NoteNode(MdNotes.mirrorRel(m.id), a.getString(R.string.md_mirror_group, m.name), 0, true, false, readOnly = true))
+            fun walkM(f: MdNotes.Folder, depth: Int) {
+                for (sub in f.folders) {
+                    out.add(NoteNode(m.prefix + sub.path, sub.name, depth, true, false, readOnly = true))
+                    walkM(sub, depth + 1)
+                }
+                for (n in f.notes) {
+                    val rel = m.prefix + n.relPath
+                    out.add(NoteNode(rel, n.title, depth, false, rel in openRels, readOnly = true))
+                }
+            }
+            walkM(m.scan.root, 1)
+        }
         return out
     }
 
@@ -199,6 +245,10 @@ class MdNoteController(private val a: Activity) {
         current = rel
         titleView.text = titleOf(rel)
         view.visibility = View.VISIBLE
+        val readOnly = MdNotes.isMirror(rel)
+        modeButton.visibility = if (readOnly) View.GONE else View.VISIBLE
+        readOnlyTag.visibility = if (readOnly) View.VISIBLE else View.GONE
+        if (readOnly) editing = false
         if (keepLocal) { showMode(); return }
         Bg.submit("读笔记 $rel") {
             val f = MdNotes.file(dir, rel)
@@ -214,7 +264,7 @@ class MdNoteController(private val a: Activity) {
                 loading = false
                 dirty = false
                 shown = rel
-                if (text.isEmpty()) editing = true   // 空笔记直接进编辑
+                if (text.isEmpty() && !readOnly) editing = true   // 空笔记直接进编辑（镜像不行）
                 showMode()
             }
         }
@@ -250,7 +300,7 @@ class MdNoteController(private val a: Activity) {
      * 没开着返回 false，调用方直接写文件。
      */
     fun applyExternalText(rel: String, text: String): Boolean {
-        if (current != rel || shown != rel) return false
+        if (current != rel || shown != rel || MdNotes.isMirror(rel)) return false
         loading = true
         edit.setText(text)
         loading = false
@@ -280,6 +330,10 @@ class MdNoteController(private val a: Activity) {
         val dir = ws ?: return
         val rel = current ?: return
         if (!dirty) return
+        if (MdNotes.isMirror(rel)) {   // 服务器镜像只读：不写（同 Mac `saveNoteBody` 拒绝）
+            dirty = false
+            return
+        }
         val f = MdNotes.file(dir, rel)
         if (!f.isFile) {   // 文件已不在：不在旧路径上把它建回来
             Log.w(TAG, "笔记已不在，不保存：$rel")
@@ -299,6 +353,7 @@ class MdNoteController(private val a: Activity) {
     // ---------- 阅读 / 编辑 ----------
 
     private fun toggleEdit() {
+        if (current?.let(MdNotes::isMirror) == true) return
         if (editing) flush()
         editing = !editing
         showMode()
@@ -324,7 +379,11 @@ class MdNoteController(private val a: Activity) {
     }
 
     private fun render(text: String) {
-        MdRender.into(a, readBox, text, ::imageView, ::onLink)
+        if (current?.let(MdNotes::isMirror) == true) {
+            MdRender.into(a, readBox, text, ::imageView, ::onLink, emptyText = a.getString(R.string.md_empty_readonly))
+        } else {
+            MdRender.into(a, readBox, text, ::imageView, ::onLink)
+        }
     }
 
     /** 单独一行的 `![[图]]`：按附件解析，后台解码（找不到就写一行字） */
@@ -341,7 +400,7 @@ class MdNoteController(private val a: Activity) {
             setOnClickListener { showAttachment(rel) }
         }
         Bg.submit("读笔记附件 $rel") {
-            val bmp = ImageAssets.load(File(MdNotes.root(dir), rel), 2048)
+            val bmp = ImageAssets.load(MdNotes.file(dir, rel), 2048)
             a.runOnUiThread { if (bmp != null) iv.setImageBitmap(bmp) }
         }
         return iv
@@ -369,7 +428,7 @@ class MdNoteController(private val a: Activity) {
     /** 附件：是图就看大图，别的文件交给系统 */
     private fun showAttachment(rel: String) {
         val dir = ws ?: return
-        val f = File(MdNotes.root(dir), rel)
+        val f = MdNotes.file(dir, rel)
         if (f.extension.lowercase() !in ImageAssets.PICKABLE) {
             Toast.makeText(a, rel, Toast.LENGTH_SHORT).show()
             return
@@ -400,6 +459,7 @@ class MdNoteController(private val a: Activity) {
      */
     fun delete(rel: String, then: (Boolean) -> Unit) {
         val dir = ws ?: return then(false)
+        if (MdNotes.isMirror(rel)) return then(false)      // 服务器镜像只读
         if (rel == current) { handler.removeCallbacks(saveLater); dirty = false }
         val src = MdNotes.file(dir, rel)
         val bin = File(MdNotes.root(dir), ".trash").apply { mkdirs() }
@@ -438,7 +498,7 @@ class MdNoteController(private val a: Activity) {
     fun rename(rel: String, name: String, folder: String?, quiet: Boolean, then: (String?) -> Unit) {
         val dir = ws ?: return
         val clean = name.trim()
-        if (clean.isEmpty()) return then(null)
+        if (clean.isEmpty() || MdNotes.isMirror(rel)) return then(null)     // 服务器镜像只读
         if (rel == current) flush()
         val item = MdNotes.Item(rel)
         val ext = rel.substringAfterLast('.', "md")
