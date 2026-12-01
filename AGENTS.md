@@ -49,6 +49,8 @@ python3 tools/icons/gen.py --sheet   # 顺带出 tools/icons/sheet.png 对照大
   `Unireader/uni-reader-android` 建 release，**tag = `YYYY-MM-DD-N`**（发包当天日期 + 当天第几个包，从 1 数；先
   `git ls-remote --tags origin` 数当天已有几个），附件 apk 改名 `UniReader-android-<versionName>.apk`，
   说明中英各一段、用日常说法（同 Mac 的 `release-notes/`）。Mac 端的 `v<版本>` tag 在另一个仓库，两边互不相干。
+  🔴 **附件名格式是 App 内「检查更新」的契约**（`update/UpdateCheck`，2026-12-01）：已装的版本只从附件名里认版本号，不能改；
+  说明里中英两段最好用 `<!-- lang:zh -->` / `<!-- lang:en -->` 标记或「中文 / English」标题分开，弹窗按系统语言只显示一段。
 - 新克隆先补 `local.properties`（本机文件，不入 git）：`sdk.dir` + `releaseStorePassword` / `releaseKeyPassword`。
 - 签名：debug/release **共用同一证书** `~/.keystores/xVanTuring.jks`（alias `key0`），保证两个变体可互相覆盖安装。
 - **只打 `arm64-v8a`**（Pdfium 是 native 库，多 ABI 会把 APK 撑几十 MB）→ **x86_64 模拟器装不上**，是刻意取舍。

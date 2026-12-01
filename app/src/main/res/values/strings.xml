@@ -750,4 +750,17 @@
     <string name="md_mirror_group">%1$s ↗ (server copy, read-only)</string>
     <string name="md_mirror_readonly">Server copy · read-only</string>
     <string name="md_mirror_tip">This folder lives on another device; this is a read-only copy from the server. You can read it and follow links, but not edit it.</string>
+
+    <!-- 检查更新（update/UpdateChecker：GitHub 最新正式版，只给跳转、不在 App 里下载） -->
+    <string name="update_check">Check for Updates</string>
+    <string name="update_checking">Checking for updates…</string>
+    <string name="update_found">New Version %1$s Available</string>
+    <string name="update_download">Download</string>
+    <string name="update_later">Later</string>
+    <string name="update_skip">Skip This Version</string>
+    <string name="update_latest">You’re Up to Date</string>
+    <string name="update_latest_msg">Version %1$s is the latest version.</string>
+    <string name="update_failed">Couldn’t Check for Updates</string>
+    <string name="update_failed_msg">Check your network connection and try again later.</string>
+    <string name="update_no_browser">No browser found. Open this address to download:</string>
 </resources>

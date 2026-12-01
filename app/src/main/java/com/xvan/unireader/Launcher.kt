@@ -41,6 +41,7 @@ import com.xvan.unireader.shared.Ui
 import com.xvan.unireader.shared.onSystemBarInsets
 import com.xvan.unireader.shared.showAlert
 import com.xvan.unireader.shared.runInBackground
+import com.xvan.unireader.update.UpdateChecker
 import java.io.File
 
 /**
@@ -102,6 +103,8 @@ class Launcher : Activity() {
         // 上次阅读界面开着时进程被杀、gb_boosting 没改回：补改（不改回的话系统的笔键快捷方式和写字防误触一直关着）
         com.xvan.unireader.shared.StylusGameMode.recover(this)
         buildUi()
+        // 后台问 GitHub 有没有新正式版：每 24 小时最多一次，失败不出声（`update/UpdateChecker`）
+        if (savedInstanceState == null) UpdateChecker.autoCheck(this)
     }
 
     /** 从系统设置授权页返回时不会有回调，只能在 onResume 重新查一遍 */
@@ -137,8 +140,16 @@ class Launcher : Activity() {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(20), dp(20), dp(20), dp(12))
             addView(Ui.title(this@Launcher, "UniReader", 28f))
-            addView(Ui.body(this@Launcher, getString(R.string.launcher_version, versionName()))
-                .apply { setPadding(0, dp(2), 0, dp(14)) })
+            // 版本号 + 「检查更新」（`update/UpdateChecker`，手动查不受 24 小时限制）
+            addView(LinearLayout(this@Launcher).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(0, 0, 0, dp(6))
+                addView(Ui.body(this@Launcher, getString(R.string.launcher_version, versionName())))
+                addView(Ui.textButton(this@Launcher, getString(R.string.update_check), primary = true) {
+                    UpdateChecker.manualCheck(this@Launcher)
+                }, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(4) })
+            })
             addView(buildTabs(), LinearLayout.LayoutParams(-1, -2))
         }
         root.addView(header)

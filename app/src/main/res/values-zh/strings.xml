@@ -745,4 +745,17 @@
     <string name="md_mirror_group">%1$s ↗（服务器镜像，只读）</string>
     <string name="md_mirror_readonly">服务器镜像 · 只读</string>
     <string name="md_mirror_tip">这个目录在别的设备上，这里是服务器上的只读副本：能看、能点链接，不能改。</string>
+
+    <!-- 检查更新（update/UpdateChecker：GitHub 最新正式版，只给跳转、不在 App 里下载） -->
+    <string name="update_check">检查更新</string>
+    <string name="update_checking">正在检查更新…</string>
+    <string name="update_found">发现新版本 %1$s</string>
+    <string name="update_download">去下载</string>
+    <string name="update_later">以后再说</string>
+    <string name="update_skip">跳过这个版本</string>
+    <string name="update_latest">已是最新版本</string>
+    <string name="update_latest_msg">当前版本 %1$s 就是最新版本。</string>
+    <string name="update_failed">查不到更新信息</string>
+    <string name="update_failed_msg">请检查网络连接，稍后再试。</string>
+    <string name="update_no_browser">没有找到浏览器，请打开这个地址下载：</string>
 </resources>

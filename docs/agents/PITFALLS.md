@@ -171,3 +171,6 @@
   （`note_sources` 会被合并，把别的设备已取消的目录并回来）；而且旧版拉取跳过白名单外的键、修订号照样往前记，服务器上这一行的改动平板再也拉不到。
   照 `SyncClient` 里 `note_sources` 那组做：没基线不推、拉到就采用、一次都没拉到就从修订号 0 专门拉一遍。合并后写出的 JSON 必须与 Mac `JSONSerialization`
   逐字节一致（键排序、`/` 不转义），别用 `org.json` 写（它转义 `/`、键不排序），否则两端指纹永远对不上、每轮都当成又改了。
+- **检查更新的版本号只从附件名来**（2026-12-01，`update/UpdateCheck`）：GitHub release 的 tag 是发包日期 `YYYY-MM-DD-N`，不是版本号；
+  附件不叫 `UniReader-android-<versionName>.apk`（比如忘了改名、传成 `app-release.apk`）→ 所有已装的版本都认不出这次更新、也不报错。
+  GitHub 匿名接口每个 IP 每小时只给 60 次（超了回 403），所以自动检查「发出请求就记时间」，失败也算查过一次，别改成成功才记。

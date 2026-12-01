@@ -390,6 +390,13 @@
   · 标签栏窄屏排法 `[📁⌄] │ [当前那篇] [N] +`（`DocTabsBar.compact`，按条宽 `onSizeChanged` 切），点开 `shared/TabOverview` 卡片总览；
   宿主给 `TabInfo`（图标 + 小字）、`thumbOf`、`beforeOverview`（模式1 `captureThumb` 用 `PixelCopy` 截顶栏以下），返回键先 `tabsBar.closeOverview()`。
   · 抽屉「书库」二级页签 `libSub`（文档 / 画板 / 笔记 / 网页，只列宿主设过的几类）；`pageKind` 的 `KIND_BOARD / NOTE / WEB` 让抽屉直接停对应那类。
+- **检查更新（2026-12-01，用户定「只给跳转、用户自己下载安装」）** 全在 `update/`：`UpdateCheck`（纯函数，JVM 单测 `UpdateCheckTest`：
+  附件名 `UniReader-android-<版本>.apk` 取版本、点分数字逐段比较、release 说明挑中文 / 英文那段——先认 `<!-- lang:zh/en -->` 标记，再认「中文 / English」标题行，
+  再按空行分段看有没有汉字，都不行整段显示；24 小时节流判定）+ `UpdateChecker`（OkHttp 匿名 `GET api.github.com/repos/Unireader/uni-reader-android/releases/latest`，
+  超时 10 秒、`User-Agent: UniReader-Android`，`org.json` 解析；prefs `update_check`：`last_check_ms` / `skip_version`）。
+  入口：启动页 `onCreate` 自动查（每 24 小时最多一次、发请求就记时间、失败静默、跳过的版本不提示）+ 版本号旁「检查更新」（不节流、不看跳过、结果都有一句反馈）。
+  弹窗走 `Sheet`：标题「发现新版本 x.y.z」+ 说明（限高可滚）+「跳过这个版本 / 以后再说 / 去下载」；「去下载」用系统浏览器开 release 的 `html_url`
+  （只认 `https://github.com/` 开头，否则开 `releases/latest`）。App 里不下载、不申请安装权限。
 - UI 是**经典 View，零 Compose 依赖**：语义色板（深浅两套）+ `shared/Ui.kt` 设计系统 +
   `shared/TopBar.kt` 两模式共用顶栏 + `shared/Sheet.kt` 统一弹层。
 - **图标是生成物**：`res/drawable/ic_*.xml` 全部由 `tools/icons/gen.py` 一份几何源码生成，
