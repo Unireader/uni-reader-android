@@ -97,7 +97,7 @@ object AnimKits {
         }
         skipSpace()
         val name = word().lowercase()
-        if (name.isEmpty()) throw AnimParseError("usage: kit NAME options… (${(NAMES + AnimKits2.NAMES + AnimKits3.NAMES + AnimKits4.NAMES + AnimKits5.NAMES + AnimKits6.NAMES).joinToString(", ")})")
+        if (name.isEmpty()) throw AnimParseError("usage: kit NAME options… (${(NAMES + AnimKits2.NAMES + AnimKits3.NAMES + AnimKits4.NAMES + AnimKits5.NAMES + AnimKits6.NAMES + AnimKits7.NAMES).joinToString(", ")})")
         val args = Args()
         while (true) {
             skipSpace()
@@ -150,7 +150,8 @@ object AnimKits {
             else -> AnimKits2.generate(name, args, w) ?: AnimKits3.generate(name, args, w) ?: AnimKits4.generate(name, args, w)
                 ?: AnimKits5.generate(name, args, w)
                 ?: AnimKits6.generate(name, args, w)
-                ?: throw AnimParseError("unknown kit “$name” (${(NAMES + AnimKits2.NAMES + AnimKits3.NAMES + AnimKits4.NAMES + AnimKits5.NAMES + AnimKits6.NAMES).joinToString(", ")})")
+                ?: AnimKits7.generate(name, args, w)
+                ?: throw AnimParseError("unknown kit “$name” (${(NAMES + AnimKits2.NAMES + AnimKits3.NAMES + AnimKits4.NAMES + AnimKits5.NAMES + AnimKits6.NAMES + AnimKits7.NAMES).joinToString(", ")})")
         }
     }
 

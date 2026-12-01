@@ -32,6 +32,10 @@ class AnimLayoutTest {
         "kit lpm dst=192.168.1.37 routes=\"192.168.1.0/24 R1, 192.168.1.32/27 R2, 0.0.0.0/0 R3\" lang=en",
         "kit avl insert=[50, 30, 40, 20, 10, 60, 70, 65] delete=[40, 10] lang=zh", "kit rbt insert=[10, 20, 30, 15, 25, 5, 1] lang=en",
         "kit bst init=[50, 30, 70, 20, 40, 60, 80] insert=[35] delete=[50] lang=zh",
+        "kit btree order=3 insert=[1, 2, 3, 4, 5, 6, 7, 8, 9, 10] delete=[4, 1] search=[7] lang=zh",
+        "kit btree order=5 init=[3, 14, 7, 1, 8, 5, 11, 17, 13, 6, 23, 12, 20, 26, 4, 16, 18, 24, 25, 19] delete=[16] lang=en",
+        "kit bplus order=3 insert=[10, 20, 30, 40, 50, 60, 70, 25, 80] search=[25] lang=zh",
+        "btree T leaves=linked = (20|40 10|20 30|40)\npointer p -> T[@30]\nlabel T[@30] \"x\"\nstep a\n  split T 10 at 10 copy",
     )
 
     @Test

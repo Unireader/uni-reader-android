@@ -82,6 +82,9 @@ sealed class AnimElementKind {
     data class Bits(val fields: List<AnimBitField>, val width: Int) : AnimElementKind()
     /** 分组（封装）图。 */
     data class Packet(val segments: List<AnimSegmentDecl>, val unit: String) : AnimElementKind()
+    /** B 树 / B+ 树（`ANIM-BLOCK-PLAN.md §17`）：括号写法同 `tree`，结点值里用 `|` 分隔多个关键字；
+     *  `order` 只用来校验关键字个数；`linked` = 叶子之间画横向链（B+ 树）。 */
+    data class BTree(val decl: AnimTreeDecl?, val order: Int?, val linked: Boolean) : AnimElementKind()
 }
 
 data class AnimElement(val name: String, val kind: AnimElementKind, val line: Int)
@@ -125,6 +128,14 @@ sealed class AnimAction {
     data class Label(val target: AnimTarget, val text: String) : AnimAction()
     /** 分组图：在 `P[i..j]` 下方画括号。 */
     data class Group(val target: AnimTarget, val text: String) : AnimAction()
+    /** B 树（§17）：把关键字按大小插进 `into` 所在的结点。 */
+    data class InsertKey(val name: String, val value: String, val into: String) : AnimAction()
+    /** B 树：`key` 所在结点在 `at` 处一分为二，`at` 上升到父结点；`copy` = 408 的 B+ 树写法。 */
+    data class Split(val name: String, val key: String, val at: String, val copy: Boolean) : AnimAction()
+    /** B 树：`key` 所在结点与右兄弟 `with` 所在结点合并。 */
+    data class Merge(val name: String, val key: String, val with: String) : AnimAction()
+    /** B 树：`key` 所在结点向左 / 右兄弟借一个关键字。 */
+    data class Borrow(val name: String, val key: String, val side: AnimSide) : AnimAction()
 }
 
 class AnimStepDecl(val caption: String, val line: Int) {
@@ -370,6 +381,27 @@ object AnimText {
                 if (eq < rest.size) tree = parseTree(rest.drop(eq + 1).joinToString(" "))
                 return AnimElement(name, AnimElementKind.Tree(tree, dir), line)
             }
+            "btree" -> {
+                val usage = "usage: btree NAME [order=3] [leaves=linked] = (30 (10|20) (40|50))"
+                if (rest.isEmpty()) throw AnimParseError(usage)
+                val name = checkedName(rest[0])
+                val eq = rest.indexOf("=").let { if (it < 0) rest.size else it }
+                val opts = options(rest.subList(1, eq), setOf("order", "leaves"))
+                var order: Int? = null
+                opts["order"]?.let { v ->
+                    val n = v.toIntOrNull()
+                    if (n == null || n !in 3..10) throw AnimParseError("order= takes 3…10")
+                    order = n
+                }
+                opts["leaves"]?.let { if (it.lowercase() != "linked") throw AnimParseError("leaves= only takes linked") }
+                val linked = opts["leaves"] != null
+                var tree: AnimTreeDecl? = null
+                if (eq < rest.size) {
+                    tree = parseTree(rest.drop(eq + 1).joinToString(" "))
+                    checkBTree(tree, order, linked)
+                }
+                return AnimElement(name, AnimElementKind.BTree(tree, order, linked), line)
+            }
             "graph" -> {
                 val usage = "usage: graph NAME [layout=circle|layers] [dir=right|left|down|up] [layers=[[A], [B, C]]] = A-B:4, B-C, A->C"
                 val eq = rest.indexOf("=")
@@ -489,7 +521,7 @@ object AnimText {
                 if (labels.second.isNotEmpty() && labels.second.size != cols) throw AnimParseError("cols=[…] has ${labels.second.size} labels for $cols columns")
                 return AnimElement(name, AnimElementKind.Grid(values, labels.first, labels.second), line)
             }
-            else -> throw AnimParseError("unknown element “$keyword” (lanes, seq, array, stack, queue, var, text, list, tree, graph, pointer, grid, sheet, bits, packet, row; actions go after a `step` line)")
+            else -> throw AnimParseError("unknown element “$keyword” (lanes, seq, array, stack, queue, var, text, list, tree, btree, graph, pointer, grid, sheet, bits, packet, row; actions go after a `step` line)")
         }
     }
 
@@ -525,9 +557,10 @@ object AnimText {
             }
             "insert" -> {
                 if (rest.size == 3) rest[1].toIntOrNull()?.let { return AnimAction.InsertAt(rest[0], it, rest[2]) }
+                if (rest.size == 4 && rest[2].lowercase() == "into") return AnimAction.InsertKey(rest[0], rest[1], rest[3])
                 if (rest.size == 2) return AnimAction.InsertTree(rest[0], rest[1], null, null)
                 if (!((rest.size == 4 || rest.size == 5) && rest[2].lowercase() == "under")) {
-                    throw AnimParseError("usage: insert LIST INDEX VALUE  ·  insert TREE VALUE under PARENT [left|right]")
+                    throw AnimParseError("usage: insert LIST INDEX VALUE  ·  insert TREE VALUE under PARENT [left|right]  ·  insert BTREE KEY into KEY")
                 }
                 var side: AnimSide? = null
                 if (rest.size == 5) side = AnimSide.entries.firstOrNull { it.raw == rest[4].lowercase() } ?: throw AnimParseError("side is left or right")
@@ -552,6 +585,21 @@ object AnimText {
             "splice" -> {
                 if (rest.size != 2) throw AnimParseError("usage: splice TREE VALUE")
                 return AnimAction.Splice(rest[0], rest[1])
+            }
+            "split" -> {
+                if (!((rest.size == 4 || (rest.size == 5 && rest[4].lowercase() == "copy")) && rest[2].lowercase() == "at")) {
+                    throw AnimParseError("usage: split BTREE KEY at KEY [copy]")
+                }
+                return AnimAction.Split(rest[0], rest[1], rest[3], rest.size == 5)
+            }
+            "merge" -> {
+                if (rest.size != 3) throw AnimParseError("usage: merge BTREE KEY KEY  (a node and its right sibling)")
+                return AnimAction.Merge(rest[0], rest[1], rest[2])
+            }
+            "borrow" -> {
+                val side = if (rest.size == 3) AnimSide.entries.firstOrNull { it.raw == rest[2].lowercase() } else null
+                if (rest.size != 3 || side == null) throw AnimParseError("usage: borrow BTREE KEY left|right")
+                return AnimAction.Borrow(rest[0], rest[1], side)
             }
             "color" -> {
                 if (rest.size != 2) throw AnimParseError("usage: color T[8] red|black|none")
@@ -646,7 +694,7 @@ object AnimText {
                 }
                 return AnimAction.LaneEvent(rest[0], rest[1], kind, t)
             }
-            else -> throw AnimParseError("unknown action “$keyword” (mark, unmark, set, swap, push, pop, enqueue, dequeue, insert, remove, link, rotate, splice, color, move, write, rule, arrow, label, group, say, send, slide, timer, deliver, discard, buffer, note)")
+            else -> throw AnimParseError("unknown action “$keyword” (mark, unmark, set, swap, push, pop, enqueue, dequeue, insert, remove, link, rotate, splice, split, merge, borrow, color, move, write, rule, arrow, label, group, say, send, slide, timer, deliver, discard, buffer, note)")
         }
     }
 
@@ -777,6 +825,29 @@ object AnimText {
     }
 
     /** 图：逗号分隔的 `A-B`、`A->B`、`A-B:4`、单独的 `D`。 */
+    /** B 树的括号写法：每个结点的关键字用 `|` 分隔、都不空；孩子不能是 `_`；孩子数 = 0、关键字数或关键字数 + 1；
+     *  给了阶数时关键字不超过 m − 1（`linked` 的 B+ 树按 408 写法不超过 m）。关键字合计至多 60 个。 */
+    fun checkBTree(d: AnimTreeDecl?, order: Int?, linked: Boolean) {
+        var total = 0
+        fun walk(d: AnimTreeDecl?) {
+            if (d == null) throw AnimParseError("btree: no empty children (_)")
+            val keys = d.value.split("|")
+            if (keys.any { it.isEmpty() }) throw AnimParseError("btree: “${d.value}” has an empty key (keys are joined by |, like 10|20)")
+            total += keys.size
+            if (order != null) {
+                val most = if (linked) order else order - 1
+                if (keys.size > most) throw AnimParseError("btree: “${d.value}” has ${keys.size} keys, order $order allows at most $most")
+            }
+            if (!(d.children.isEmpty() || d.children.size == keys.size || d.children.size == keys.size + 1)) {
+                throw AnimParseError("btree: “${d.value}” has ${keys.size} key(s) and ${d.children.size} children (give ${keys.size + 1}, or ${keys.size} for a B+ tree)")
+            }
+            for (c in d.children) walk(c)
+        }
+        if (d == null) return
+        walk(d)
+        if (total > 60) throw AnimParseError("btree: at most 60 keys")
+    }
+
     fun parseGraph(s: String): Pair<List<String>, List<AnimGraphEdgeDecl>> {
         val nodes = ArrayList<String>()
         val edges = ArrayList<AnimGraphEdgeDecl>()

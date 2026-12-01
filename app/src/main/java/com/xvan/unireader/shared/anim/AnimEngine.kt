@@ -188,6 +188,7 @@ class AnimSceneState {
     val elementTones = HashMap<String, AnimTone>()
     val lists = HashMap<String, AnimListState>()
     val trees = HashMap<String, AnimTreeState>()
+    val btrees = HashMap<String, AnimBTreeState>()
     val graphs = HashMap<String, AnimGraphState>()
     val grids = HashMap<String, AnimGridState>()
     val sheets = HashMap<String, AnimSheetState>()
@@ -212,6 +213,7 @@ class AnimSceneState {
         s.elementTones.putAll(elementTones)
         lists.forEach { (k, v) -> s.lists[k] = v.copy() }
         trees.forEach { (k, v) -> s.trees[k] = v.copy() }
+        btrees.forEach { (k, v) -> s.btrees[k] = v.copy() }
         graphs.forEach { (k, v) -> s.graphs[k] = v.copy() }
         grids.forEach { (k, v) -> s.grids[k] = v.copy() }
         sheets.forEach { (k, v) -> s.sheets[k] = v.copy() }
@@ -447,6 +449,10 @@ object AnimEngine {
                     is AnimAction.Rotate -> fail(if (kinds[action.name] == null) "no element “${action.name}”" else "${action.name} does not support this action")
                     is AnimAction.Move -> fail(if (kinds[action.name] == null) "no element “${action.name}”" else "${action.name} does not support this action")
                     is AnimAction.Splice -> fail(if (kinds[action.name] == null) "no element “${action.name}”" else "${action.name} does not support this action")
+                    is AnimAction.InsertKey -> fail(if (kinds[action.name] == null) "no element “${action.name}”" else "${action.name} is not a btree")
+                    is AnimAction.Split -> fail(if (kinds[action.name] == null) "no element “${action.name}”" else "${action.name} is not a btree")
+                    is AnimAction.Merge -> fail(if (kinds[action.name] == null) "no element “${action.name}”" else "${action.name} is not a btree")
+                    is AnimAction.Borrow -> fail(if (kinds[action.name] == null) "no element “${action.name}”" else "${action.name} is not a btree")
                     is AnimAction.Color -> fail(if (kinds[action.target.name] == null) "no element “${action.target.name}”" else "color is for tree nodes")
                     is AnimAction.Link -> fail(if (kinds[action.from.name] == null) "no element “${action.from.name}”" else "link is for lists")
                     is AnimAction.Write -> fail(sheetMiss(action.target, kinds))
@@ -464,6 +470,10 @@ object AnimEngine {
             for (cells in state.cells.values) for (c in cells) if (c.tone == AnimTone.NEW) c.tone = AnimTone.NORMAL
             for (l in state.lists.values) for (n in l.nodes) if (n.tone == AnimTone.NEW) n.tone = AnimTone.NORMAL
             for (t in state.trees.values) for (n in t.nodes.values) if (n.tone == AnimTone.NEW) n.tone = AnimTone.NORMAL
+            for (t in state.btrees.values) for (n in t.nodes.values) {
+                if (n.tone == AnimTone.NEW) n.tone = AnimTone.NORMAL
+                for (k in n.keys) if (k.tone == AnimTone.NEW) k.tone = AnimTone.NORMAL
+            }
             for (p in state.packets.values) for (g in p.segments) if (g.tone == AnimTone.NEW) g.tone = AnimTone.NORMAL
         }
         // 最后一步里还挂着的 arrive=next：没有下一步了，就地到达
@@ -551,6 +561,7 @@ object AnimEngine {
             is AnimElementKind.Sheet -> state.sheets[element.name] = AnimSheetState()
             is AnimElementKind.Bits -> state.bits[element.name] = AnimBitsState(k.fields.mapTo(ArrayList()) { it.value }, k.fields.mapTo(ArrayList()) { AnimTone.NORMAL })
             is AnimElementKind.Packet -> state.packets[element.name] = AnimPacketState(k.segments.mapTo(ArrayList()) { AnimSegment(newID(), it.name, it.length, AnimTone.NORMAL) })
+            is AnimElementKind.BTree -> state.btrees[element.name] = AnimBTree.initial(k.decl, newID)
             else -> {}
         }
     }
@@ -588,6 +599,11 @@ object AnimEngine {
                 val id = state.trees[t.name]?.find(key) ?: throw AnimParseError("${t.name} has no node $key")
                 return AnimPointerTarget.Node(t.name, id)
             }
+            is AnimElementKind.BTree -> {
+                val ref = if (key.startsWith("@")) key.substring(1) else key
+                val id = state.btrees[t.name]?.locateNode(ref) ?: throw AnimParseError("${t.name} has no node $ref")
+                return AnimPointerTarget.Node(t.name, id)
+            }
             is AnimElementKind.Graph -> {
                 if (state.graphs[t.name]?.nodes?.get(key) == null) throw AnimParseError("${t.name} has no node $key")
                 return AnimPointerTarget.GraphNode(t.name, key)
@@ -599,7 +615,7 @@ object AnimEngine {
                 if (r.first.first < 0 || r.first.first >= g.rows || r.second.first < 0 || r.second.first >= g.cols) throw AnimParseError("${t.name} is ${g.rows}x${g.cols}: cell out of range")
                 return AnimPointerTarget.Cell(t.name, r.first.first, r.second.first)
             }
-            else -> throw AnimParseError("a pointer can point at an array, stack, queue, list, tree, graph or grid")
+            else -> throw AnimParseError("a pointer can point at an array, stack, queue, list, tree, btree, graph or grid")
         }
     }
 
@@ -607,11 +623,12 @@ object AnimEngine {
     private fun applyStructure(action: AnimAction, state: AnimSceneState, kinds: Map<String, AnimElementKind>,
                                newID: () -> Int, fail: (String) -> Unit): Boolean {
         fun isStructure(name: String) = when (kinds[name]) {
-            is AnimElementKind.LinkedList, is AnimElementKind.Tree, is AnimElementKind.Graph, is AnimElementKind.Grid,
+            is AnimElementKind.LinkedList, is AnimElementKind.Tree, is AnimElementKind.BTree, is AnimElementKind.Graph, is AnimElementKind.Grid,
             is AnimElementKind.Pointer, is AnimElementKind.Sheet, is AnimElementKind.Bits, is AnimElementKind.Packet -> true
             else -> false
         }
         try {
+            if (AnimBTree.apply(action, state, kinds, newID)) return true
             when (action) {
                 is AnimAction.Mark -> {
                     if (!isStructure(action.target.name)) return false

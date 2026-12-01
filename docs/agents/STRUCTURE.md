@@ -291,7 +291,7 @@
   显示用的解析 `shared/MdDisplay` 与阅读态排版 `shared/MdRender` 两模式共用（原在 `local/MdNotes` / `MdNoteController`，`MdNotes.linkTarget` 转调过去）。
 - **笔记里的分步演示 ```anim（2026-11-14，`../../../docs/ANIM-BLOCK-PLAN.md §11`）**：模式1 Markdown 笔记阅读态里，```anim 块（`MdNotes.Segment.Anim`）
   画成能逐步播放的 `shared/anim/AnimBlockView`（画布 + 上一步 / 播放 / 下一步 / 进度条，点画布 = 下一步）。编辑态照旧是文字。
-  `shared/anim/` 是 Mac `Sources/Anim/` 的 Kotlin 版：`AnimText`（解析）/ `AnimKits`（一行套件）/ `AnimEngine`（执行 + 链表树图表竖式指针）
+  `shared/anim/` 是 Mac `Sources/Anim/` 的 Kotlin 版：`AnimText`（解析）/ `AnimKits`（一行套件）/ `AnimEngine`（执行 + 链表树图表竖式指针）/ `AnimBTree`（B 树元素，§17；本端状态就地改，每个动作先校验完再动手）
   逐条照抄，🔴 **同一算法两份实现**，跨端向量 `../../../spike/anim-vectors.txt`（Mac `spike/anim-vectors.swift` 生成，本端 `AnimVectorsTest` 逐行比：
   展开后的文字、报错原文、每一步的状态摘要）——改了 Swift 的解析 / 套件 / 执行，重生成向量、这边跟着改到测试过。
   `AnimLayout`（布局）/ `AnimPainter`（插值绘制）规则照抄、坐标不进向量（两端字体不同），观感真机看。颜色只走语义色（新加 `anim_new` 橙）。

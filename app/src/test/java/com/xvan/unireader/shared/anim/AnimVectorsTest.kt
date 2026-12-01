@@ -67,6 +67,11 @@ class AnimVectorsTest {
             }
             parts.add("tree:$name=" + ser(t.root))
         }
+        for (name in s.btrees.keys.sorted()) {
+            // B 树（§17）：关键字:色|…:结点色[小字](孩子 …)
+            parts.add("btree:$name=" + s.btrees[name]!!.serialized({ "${it.value}:${it.tone.raw}" },
+                { ":${it.tone.raw}" + (if (it.label.isEmpty()) "" else "[${it.label}]") }))
+        }
         for (name in s.graphs.keys.sorted()) {
             val g = s.graphs[name]!!
             val nodes = g.order.joinToString(";") { "$it:${g.nodes[it]!!.tone.raw}:${g.nodes[it]!!.label}" }
@@ -103,7 +108,9 @@ class AnimVectorsTest {
                 is AnimPointerTarget.Node -> {
                     val li = s.lists[p.element]?.index(p.id)
                     val tn = s.trees[p.element]?.nodes?.get(p.id)
-                    if (li != null) "lnode(${p.element},$li)" else if (tn != null) "tnode(${p.element},${tn.value})" else "node(${p.element},?)"
+                    val bn = s.btrees[p.element]?.nodes?.get(p.id)
+                    if (li != null) "lnode(${p.element},$li)" else if (tn != null) "tnode(${p.element},${tn.value})"
+                    else if (bn != null) "bnode(${p.element},${bn.keys.firstOrNull()?.value ?: ""})" else "node(${p.element},?)"
                 }
                 is AnimPointerTarget.GraphNode -> "gn(${p.element},${p.name})"
                 is AnimPointerTarget.Cell -> "cell(${p.element},${p.row},${p.col})"
@@ -135,6 +142,7 @@ class AnimVectorsTest {
             "graph layers dir=${k.dir.raw} ranks=" + k.ranks.joinToString("|") { it.joinToString(",") } else null
         is AnimElementKind.Bits -> "bits w=${k.width} f=" + k.fields.joinToString(",") { "${if (it.variable) "*" else ""}${it.name}:${it.bits}=${it.value}" }
         is AnimElementKind.Packet -> "packet unit=${k.unit} segs=" + k.segments.joinToString(",") { "${it.name}:${it.length}" }
+        is AnimElementKind.BTree -> "btree order=${k.order?.toString() ?: "-"} linked=${if (k.linked) 1 else 0}"
         else -> null
     }
 

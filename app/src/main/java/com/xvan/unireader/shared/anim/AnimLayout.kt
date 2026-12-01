@@ -202,7 +202,7 @@ class AnimLayout(val run: AnimRun, val width: Float, private val m: AnimMeasure)
                 val count = maxOf(states.maxOf { it.cells[e.name]?.size ?: 0 }, 1)
                 nameH + cellSize(w, count, 36f) + 4 + band
             }
-            is AnimElementKind.LinkedList, is AnimElementKind.Tree, is AnimElementKind.Graph, is AnimElementKind.Grid, is AnimElementKind.Sheet,
+            is AnimElementKind.LinkedList, is AnimElementKind.Tree, is AnimElementKind.BTree, is AnimElementKind.Graph, is AnimElementKind.Grid, is AnimElementKind.Sheet,
             is AnimElementKind.Bits, is AnimElementKind.Packet ->
                 structureHeight(e, w, states, nameH, pointed)
             is AnimElementKind.Pointer -> 0f
@@ -295,6 +295,7 @@ class AnimLayout(val run: AnimRun, val width: Float, private val m: AnimMeasure)
                 is AnimElementKind.Stack -> items += stackItems(id, element.name, state.cells[element.name] ?: emptyList(), body, elementTone, anchors)
                 is AnimElementKind.LinkedList -> items += listItems(id, element.name, body, state, elementTone, anchors)
                 is AnimElementKind.Tree -> items += treeItems(id, element, body, state, elementTone, anchors)
+                is AnimElementKind.BTree -> items += btreeItems(id, element, body, state, elementTone, anchors)
                 is AnimElementKind.Graph -> items += graphItems(id, element, body, state, elementTone, anchors)
                 is AnimElementKind.Grid -> items += gridItems(id, element.name, body, state, elementTone, anchors)
                 is AnimElementKind.Sheet -> items += sheetItems(id, element.name, body, state, elementTone)
@@ -499,6 +500,10 @@ class AnimLayout(val run: AnimRun, val width: Float, private val m: AnimMeasure)
                     nameH + treeLabelPad(e.name, states) + (depth - 1) * TREE_LEVEL + GRAPH_NODE + 10
                 }
             }
+            is AnimElementKind.BTree -> {
+                val depth = maxOf(states.maxOf { it.btrees[e.name]?.depth ?: 0 }, 1)
+                nameH + btreeLabelPad(e.name, states) + (depth - 1) * TREE_LEVEL + B_CELL_H + 8
+            }
             is AnimElementKind.Bits -> {
                 val g = bitsGeometry(e, w)
                 nameH + BITS_RULER + g.rows * BITS_ROW + 4
@@ -553,6 +558,132 @@ class AnimLayout(val run: AnimRun, val width: Float, private val m: AnimMeasure)
         }
         if (list.nodes.isEmpty()) {
             items.add(AnimItem("$id.emptynull", AnimShape.Text("∅", ARect(rect.minX, top, 20f, h), AnimMetrics.BODY, false, AnimRole.Secondary, AnimAlign.LEFT, false)))
+        }
+        return items
+    }
+
+    // —— B 树（§17，Mac `AnimLayout+Structures.swift` btreeItems）——
+
+    private fun btreeLabelPad(name: String, states: List<AnimSceneState>): Float =
+        if (states.any { s -> s.btrees[name]?.nodes?.values?.any { it.label.isNotEmpty() } == true }) 8f else 0f
+
+    /** 一个结点一行格子（每个关键字一格，格宽全树统一、按所有步里最长的关键字定）；孩子按子树宽度从左到右排，父结点摆在孩子中间。
+     *  所有步里最宽的那一步放不下时整体按比例缩小，各步缩放相同。边从格子之间的缝（B 树）或那一格正下方（B+ 树）引出。 */
+    private fun btreeItems(id: String, e: AnimElement, rect: ARect, state: AnimSceneState, tone: AnimTone,
+                           anchors: MutableMap<AnimPointerTarget, AnimAnchor>): List<AnimItem> {
+        val name = e.name
+        val tree = state.btrees[name] ?: return emptyList()
+        val linked = (e.kind as? AnimElementKind.BTree)?.linked ?: return emptyList()
+        val items = ArrayList<AnimItem>()
+        val all = run.states.flatten().mapNotNull { it.btrees[name] }
+        val area = rect.inset(26f, 0f)
+        val textW = all.flatMap { t -> t.nodes.values.flatMap { n -> n.keys.map { it.value } } }.maxOfOrNull { measure(it, AnimMetrics.BODY).w } ?: 0f
+        val cw0 = maxOf(22f, ceil(textW) + 10)
+        val gap0 = if (linked) 24f else 14f
+
+        fun widths(t: AnimBTreeState, cw: Float, gap: Float): Map<Int, Float> {
+            val w = HashMap<Int, Float>()
+            fun walk(nid: Int): Float {
+                val n = t.nodes[nid] ?: return 0f
+                val own = maxOf(n.keys.size, 1) * cw
+                val kids = n.children.map { walk(it) }
+                val sum = kids.sum() + gap * maxOf(kids.size - 1, 0)
+                w[nid] = maxOf(own, sum)
+                return w[nid]!!
+            }
+            t.root?.let { walk(it) }
+            return w
+        }
+        val widest = all.maxOfOrNull { t -> t.root?.let { widths(t, cw0, gap0)[it] } ?: 0f } ?: 0f
+        val scale = if (widest > area.w) area.w / widest else 1f
+        val cw = cw0 * scale
+        val gap = gap0 * scale
+        val fontSize = if (cw >= ceil(textW) + 8) AnimMetrics.BODY else AnimMetrics.SMALL
+        val w = widths(tree, cw, gap)
+        val labelPad = btreeLabelPad(name, run.states.flatten())
+        val h = B_CELL_H
+
+        val box = HashMap<Int, ARect>()
+        fun place(nid: Int, left: Float, depth: Int) {
+            val n = tree.nodes[nid] ?: return
+            val total = w[nid] ?: return
+            val own = maxOf(n.keys.size, 1) * cw
+            var cx = left + total / 2
+            if (n.children.isNotEmpty()) {
+                val sum = n.children.map { w[it] ?: 0f }.sum() + gap * (n.children.size - 1)
+                var x = left + (total - sum) / 2
+                for (c in n.children) { place(c, x, depth + 1); x += (w[c] ?: 0f) + gap }
+                val a = box[n.children.first()]
+                val b = box[n.children.last()]
+                if (a != null && b != null) cx = minOf(maxOf((a.midX + b.midX) / 2, left + own / 2), left + total - own / 2)
+            }
+            box[nid] = ARect(cx - own / 2, rect.minY + labelPad + 2 + depth * TREE_LEVEL, own, h)
+        }
+        val root = tree.root
+        if (root == null) {
+            items.add(AnimItem("$id.empty", AnimShape.Box(ARect(rect.midX - cw / 2, rect.minY + 2, cw, h), 4f, null, AnimRole.Grid, 1f, true)))
+            return items
+        }
+        place(root, area.minX + (area.w - (w[root] ?: 0f)) / 2, 0)
+
+        fun anchor(aid: String, p: APoint) = AnimItem(aid, AnimShape.Box(ARect(p.x, p.y, 0f, 0f), 0f, null, null, 0f, false))
+        // 边先画（在结点底下）。两端各挂一个看不见的零大小框：补间时边的端点跟着它们走
+        for (nid in tree.nodes.keys.sorted()) {
+            val n = tree.nodes[nid] ?: continue
+            val r = box[nid] ?: continue
+            for ((i, c) in n.children.withIndex()) {
+                val cr = box[c] ?: continue
+                val x = when (n.children.size) {
+                    n.keys.size + 1 -> r.minX + i * cw
+                    n.keys.size -> r.minX + (i + 0.5f) * cw
+                    else -> r.minX + (i + 0.5f) * r.w / n.children.size
+                }
+                val from = "$id.ga$nid.$c"
+                val to = "$id.ta$c"
+                items.add(anchor(from, APoint(x, r.maxY)))
+                items.add(anchor(to, APoint(cr.midX, cr.minY)))
+                items.add(AnimItem("$id.e$nid.$c", AnimShape.Line(listOf(APoint(x, r.maxY), APoint(cr.midX, cr.minY)), AnimRole.Grid, 1.5f, false, false, 1f),
+                    link = AnimLink(from, to)))
+            }
+        }
+        if (linked) {
+            val leaves = tree.leaves()
+            for ((a, b) in leaves.zipWithNext()) {
+                val ra = box[a] ?: continue
+                val rb = box[b] ?: continue
+                val from = "$id.lr$a.$b"
+                val to = "$id.ll$b.$a"
+                val p0 = APoint(ra.maxX + 1, ra.midY)
+                val p1 = APoint(rb.minX - 1, rb.midY)
+                items.add(anchor(from, p0))
+                items.add(anchor(to, p1))
+                items.add(AnimItem("$id.q$a.$b", AnimShape.Line(listOf(p0, p1), AnimRole.Grid, 1.2f, false, true, 1f), link = AnimLink(from, to)))
+            }
+        }
+        for (nid in tree.nodes.keys.sorted()) {
+            val n = tree.nodes[nid] ?: continue
+            val r = box[nid] ?: continue
+            val t = if (n.tone == AnimTone.NORMAL) tone else n.tone
+            items.add(AnimItem("$id.n$nid", AnimShape.Box(r, 4f, AnimRole.Fill(t), AnimRole.Stroke(t), 1.2f, n.keys.isEmpty())))
+            for ((i, k) in n.keys.withIndex()) {
+                val c = ARect(r.minX + i * cw, r.minY, cw, h)
+                if (i > 0) {
+                    items.add(AnimItem("$id.d$nid.$i", AnimShape.Line(listOf(APoint(c.minX, c.minY), APoint(c.minX, c.maxY)), AnimRole.Stroke(t), 1f, false, false, 1f)))
+                }
+                if (k.tone != AnimTone.NORMAL) {
+                    items.add(AnimItem("$id.c${k.id}", AnimShape.Box(c.inset(1.5f, 1.5f), 3f, AnimRole.Fill(k.tone), AnimRole.Stroke(k.tone), 1f, false)))
+                }
+                val kt = if (k.tone == AnimTone.NORMAL) t else k.tone
+                items.add(AnimItem("$id.k${k.id}", AnimShape.Text(k.value, c.inset(-4f, 0f), fontSize, k.tone != AnimTone.NORMAL, AnimRole.TextC(kt), AnimAlign.CENTER, false)))
+            }
+            if (n.label.isNotEmpty()) {
+                val sz = measure(n.label, AnimMetrics.SMALL)
+                val lw = ceil(sz.w) + 4
+                val lh = ceil(sz.h) + 2
+                items.add(AnimItem("$id.l$nid", AnimShape.Text(n.label, ARect(r.maxX - 3, r.minY + 1 - lh / 2, lw, lh), AnimMetrics.SMALL, true,
+                    if (n.tone == AnimTone.NORMAL) AnimRole.Ink else AnimRole.TextC(n.tone), AnimAlign.CENTER, true)))
+            }
+            anchors[AnimPointerTarget.Node(name, nid)] = AnimAnchor(APoint(r.minX - 1, r.midY), APoint(r.minX - 18, r.midY), false)
         }
         return items
     }
@@ -1082,6 +1213,7 @@ class AnimLayout(val run: AnimRun, val width: Float, private val m: AnimMeasure)
         const val LIST_NODE_HEIGHT = 30f
         const val LIST_ARC = 22f
         const val TREE_LEVEL = 52f
+        const val B_CELL_H = 24f
         const val GRAPH_NODE = 30f
         const val SHEET_ROW = 22f
         const val GRAPH_LAYER_GAP = 72f
