@@ -75,4 +75,29 @@ class AnimLayoutTest {
         val run = AnimEngine.run("packet P = d:1\nstep a\n  insert P 0 \"t:2\"\n  group P[0..1] \"s\"\n  insert P 0 \"i:3\"\n  group P[0..2] \"g\"")
         assertEquals(listOf(1, 2), AnimLayout.packetGroupLevels(run.state(0, 1).packets["P"]!!).values.sorted())
     }
+
+    /** §17.8 第 3 条（同 Mac `AnimCrowdingTests`）：30 个关键字的 B 树在窄宽度，同一步里关键字两两不压在一起、字号不低于 8。 */
+    @Test
+    fun narrowBTreeKeysDoNotOverlap() {
+        val run = AnimEngine.run("kit btree order=3 init=[${(1..30).joinToString(",")}] search=[30]")
+        assertTrue(run.errors.toString(), run.errors.isEmpty())
+        for (width in listOf(320f, 560f)) {
+            val layout = AnimLayout(run, width, fake)
+            for (k in 0 until run.stepCount) {
+                val keys = layout.frame(k).items.mapNotNull { item ->
+                    val t = item.shape as? AnimShape.Text ?: return@mapNotNull null
+                    if (!item.id.contains(".k") || t.text.isEmpty()) return@mapNotNull null
+                    assertTrue("宽 $width 第 $k 步「${t.text}」字号 ${t.size} ≥ 8", t.size >= 8f)
+                    val m = fake.measure(t.text, t.size, t.bold, t.frame.w)
+                    val w = minOf(m.w, t.frame.w)
+                    Triple(t.text, t.frame.minX + (t.frame.w - w) / 2 + 1, t.frame.minX + (t.frame.w + w) / 2 - 1) to t.frame.minY
+                }
+                for (i in keys.indices) for (j in i + 1 until keys.size) {
+                    val (a, ay) = keys[i]; val (b, by) = keys[j]
+                    if (ay != by) continue
+                    assertTrue("宽 $width 第 $k 步「${a.first}」×「${b.first}」压在一起", a.third <= b.second || b.third <= a.second)
+                }
+            }
+        }
+    }
 }

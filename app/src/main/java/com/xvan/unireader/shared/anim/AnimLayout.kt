@@ -598,7 +598,14 @@ class AnimLayout(val run: AnimRun, val width: Float, private val m: AnimMeasure)
         val scale = if (widest > area.w) area.w / widest else 1f
         val cw = cw0 * scale
         val gap = gap0 * scale
-        val fontSize = if (cw >= ceil(textW) + 8) AnimMetrics.BODY else AnimMetrics.SMALL
+        // 缩小后格子窄了：字号按格宽定（放得下最宽的关键字，加粗的也算），在 SMALL 与 B_MIN_KEY_FONT 之间；字框只给格子那么宽
+        // （同 Mac；原来一律退到 SMALL、字框还往两边多给 4 点，窄宽度时两位数的关键字压到相邻结点上，§17.8 第 3 条，2026-12-10）
+        val roomy = cw >= ceil(textW) + 8
+        val boldW = all.flatMap { t -> t.nodes.values.flatMap { n -> n.keys.map { it.value } } }
+            .maxOfOrNull { measure(it, AnimMetrics.BODY, bold = true).w } ?: textW
+        val fontSize = if (roomy) AnimMetrics.BODY
+            else minOf(AnimMetrics.SMALL, maxOf(B_MIN_KEY_FONT, floor((cw - 2) / maxOf(boldW, 1f) * AnimMetrics.BODY * 2) / 2))
+        val keyInset = if (roomy) -4f else 0f
         val w = widths(tree, cw, gap)
         val labelPad = btreeLabelPad(name, run.states.flatten())
         val h = B_CELL_H
@@ -674,7 +681,7 @@ class AnimLayout(val run: AnimRun, val width: Float, private val m: AnimMeasure)
                     items.add(AnimItem("$id.c${k.id}", AnimShape.Box(c.inset(1.5f, 1.5f), 3f, AnimRole.Fill(k.tone), AnimRole.Stroke(k.tone), 1f, false)))
                 }
                 val kt = if (k.tone == AnimTone.NORMAL) t else k.tone
-                items.add(AnimItem("$id.k${k.id}", AnimShape.Text(k.value, c.inset(-4f, 0f), fontSize, k.tone != AnimTone.NORMAL, AnimRole.TextC(kt), AnimAlign.CENTER, false)))
+                items.add(AnimItem("$id.k${k.id}", AnimShape.Text(k.value, c.inset(keyInset, 0f), fontSize, k.tone != AnimTone.NORMAL, AnimRole.TextC(kt), AnimAlign.CENTER, false)))
             }
             if (n.label.isNotEmpty()) {
                 val sz = measure(n.label, AnimMetrics.SMALL)
@@ -1214,6 +1221,8 @@ class AnimLayout(val run: AnimRun, val width: Float, private val m: AnimMeasure)
         const val LIST_ARC = 22f
         const val TREE_LEVEL = 52f
         const val B_CELL_H = 24f
+        /** B 树关键字缩到最小的字号（同 Mac `AnimLayout.minKeyFont`）。 */
+        const val B_MIN_KEY_FONT = 8f
         const val GRAPH_NODE = 30f
         const val SHEET_ROW = 22f
         const val GRAPH_LAYER_GAP = 72f
