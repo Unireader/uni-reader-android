@@ -72,7 +72,7 @@
   · 「系统判为手掌」只认 `FLAG_CANCELED`，光是 ACTION_CANCEL 不算（上层抢手势 / 系统手势也发，当手掌会把正常双指拖动还原掉）。
   · 🔴 **2026-11-28 重做（`../../../docs/PALM-REJECTION-PLAN.md`，用户嫌「死板」）**：Pad 6 的触摸屏芯片 + 小米系统（`MiuiEventBlockerManager`）已经拦住写字时的手掌，
   App 只补漏，判断全在 `PenProximity.fingerVerdict` / `gestureVerdict` / `hoverRejects`：去掉「笔在附近 → 所有手指不认」；② 写字暂停单指改为默认关（新键 `writePause2`）；
-  落指时挡 `getSize ≥ 0.05`（`SIZE_PALM`，实测手指 ≤0.043、手掌侧面 ≥0.055）/ 认下第三根手指（`CLUSTER_N`）/ 书写手那一侧（③，笔悬停中也算）；
+  落指时挡 `getSize ≥ 0.05`（`SIZE_PALM`，实测手指 ≤0.043、手掌侧面 ≥0.055；🔴 **只在本机用过笔之后判**（`PalmSettings.penSeen`）——`getSize` 刻度各设备不同，iQOO 15 原始范围 0~31、正常手指 0.26，2026-12-10 0.3.28 在手机上所有手指被挡、滚不动）/ 认下第三根手指（`CLUSTER_N`）/ 书写手那一侧（③，笔悬停中也算）；
   手势中认下的手指 size 涨过阈值 → 作废并退回画面（先跟手、判错再退回，**不加起手判定**）；笔悬停靠近时只作废书写手那一侧的手势。
   `getTouchMajor`、`getPressure` 在这台平板上不能用（换算后 0~1dp / 固定标签值）。书写手自动投票（`PalmSettings.voteHand`），手动切过「左手书写」就按手动。
   每次判定都打 `UniReader/Palm`（落指 / 手势中判为误触 / 左右手投票）。书写手区只在笔悬停中或离开 300ms 内生效，区域 220×320dp 有边界。

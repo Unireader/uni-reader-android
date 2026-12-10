@@ -117,6 +117,7 @@ class PenProximity {
             MotionEvent.ACTION_HOVER_ENTER, MotionEvent.ACTION_HOVER_MOVE -> {
                 if (!hovering) Log.i(TAG, "笔进入悬停范围")
                 hovering = true
+                PalmSettings.markPenSeen()
                 penX = e.getX(0); penY = e.getY(0); hasPenPos = true
             }
             MotionEvent.ACTION_HOVER_EXIT -> {
@@ -130,6 +131,7 @@ class PenProximity {
     /** 笔落下 / 移动时调：刷新「刚刚还在」的时间与笔的位置 */
     fun onPen(x: Float, y: Float) {
         penX = x; penY = y; hasPenPos = true
+        PalmSettings.markPenSeen()
         lastPenT = SystemClock.uptimeMillis()
     }
 
@@ -180,9 +182,12 @@ class PenProximity {
         val fingers = accepted + 1
         val x = e.getX(idx); val y = e.getY(idx)
         val zone = inPalmZone(x, y, density)
+        // 接触面 / 多处着屏只在本机用过笔之后判（[PalmSettings.penSeen]）：getSize 的刻度各设备不同，
+        // SIZE_PALM 是 Pad 6 实测值；iQOO 15 上原始范围只有 0~31，正常手指就是 0.26，没笔的手机上全被挡（2026-12-10）
+        val pen = PalmSettings.penSeen
         val why = when {
-            size >= SIZE_PALM -> Guard.BIG_CONTACT
-            fingers >= CLUSTER_N -> Guard.CLUSTER
+            pen && size >= SIZE_PALM -> Guard.BIG_CONTACT
+            pen && fingers >= CLUSTER_N -> Guard.CLUSTER
             !pair && zone -> Guard.PALM_ZONE
             else -> null
         }
@@ -201,6 +206,7 @@ class PenProximity {
      * 实测手掌侧面 65ms 内 size 就从 0.031 涨到 0.078，比系统的手掌取消（约 335ms）早得多。
      */
     fun gestureVerdict(where: String, e: MotionEvent, accepted: Set<Int>): Guard? {
+        if (!PalmSettings.penSeen) return null   // 同 [fingerVerdict]：没用过笔的设备不按接触面判
         // 只看这次手势认下的手指：被挡下、还搭在屏上的手掌面积本来就大，算进来会把另一只手的正常操作作废
         var maxSize = 0f
         var at = -1
@@ -429,6 +435,19 @@ object PalmSettings {
     private var leftVotes = 0
     private var rightVotes = 0
     private var appCtx: Context? = null
+    /**
+     * 本机用过笔（收到过笔的悬停 / 落笔）。没用过的设备（手机）不按接触面、手指根数挡手指：
+     * getSize 的刻度各设备不同，[PenProximity.SIZE_PALM] 只对 Pad 6 成立。记下后一直有效（存 `penSeen`）。
+     */
+    var penSeen = false
+        private set
+
+    fun markPenSeen() {
+        if (penSeen) return
+        penSeen = true
+        Log.i(PenProximity.TAG, "本机第一次用笔：开始按接触面 / 手指根数防误触")
+        appCtx?.let { save(it) }
+    }
 
     /** 书写手是不是左手：手动切过就按手动；否则看投票（左手票比右手多 [VOTE_MARGIN] 张才算左手） */
     fun isLeftHanded(): Boolean = if (handManual) leftHanded else leftVotes >= rightVotes + VOTE_MARGIN
@@ -455,9 +474,10 @@ object PalmSettings {
         handManual = p.getBoolean("handManual", false)
         leftVotes = p.getInt("leftVotes", 0)
         rightVotes = p.getInt("rightVotes", 0)
+        penSeen = p.getBoolean("penSeen", false)
         Log.i(
             PenProximity.TAG,
-            "防误触设置：不甩惯性=$flingGuard 写字暂停单指=$writePause 手的位置屏蔽=$palmZone " +
+            "防误触设置：用过笔=$penSeen 不甩惯性=$flingGuard 写字暂停单指=$writePause 手的位置屏蔽=$palmZone " +
                 "书写手=${if (isLeftHanded()) "左" else "右"}（${if (handManual) "手动" else "自动：左 $leftVotes / 右 $rightVotes"}）",
         )
     }
@@ -471,6 +491,7 @@ object PalmSettings {
             .putBoolean("handManual", handManual)
             .putInt("leftVotes", leftVotes)
             .putInt("rightVotes", rightVotes)
+            .putBoolean("penSeen", penSeen)
             .apply()
     }
 
