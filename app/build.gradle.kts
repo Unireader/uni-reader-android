@@ -28,8 +28,8 @@ android {
         // 31 = 安卓 12：Markdown 引擎画字用的 Canvas.drawGlyphs 从这一版起才有（用户 2026-12-11 定，`../docs/ANDROID-MDCORE-PLAN.md`）
         minSdk = 31
         targetSdk = 36
-        versionCode = 31
-        versionName = "0.3.28"
+        versionCode = 32
+        versionName = "0.3.29"
 
         // 数据层的测试只能跑在设备上：android.database.sqlite 在 JVM 单测里是空壳
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
