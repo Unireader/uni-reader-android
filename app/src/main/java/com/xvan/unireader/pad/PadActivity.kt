@@ -518,7 +518,10 @@ class PadActivity : Activity(), MacClient.Callback, PadView.Listener {
             icon("prev", R.drawable.ic_chevron_left, "上一页", spillFirst = true) { padView.turn(prev = true) }
             icon("next", R.drawable.ic_chevron_right, "下一页", spillFirst = true) { padView.turn(prev = false) }
             // 模式键：位置/图标/激活口径与模式1 逐字一致（两边的顶栏必须还是同一条栏）
-            icon("mode", TopBar.modeIcon(MODE_NOTE), "切换模式") { padView.cycleMode() }
+            // 2026-12-11 起只在 写字 ⇄ 橡皮 间切，翻页 / 框选各一颗开关（同模式1；侧键短按照旧轮全部模式）
+            icon("mode", TopBar.modeIcon(MODE_NOTE), getString(R.string.tools_write_mode)) { padView.toggleWriteMode() }
+            icon("pageMode", TopBar.modeIcon(MODE_PAGE), getString(R.string.tools_page_mode), toggle = true) { padView.toggleTool(MODE_PAGE) }
+            icon("lassoMode", TopBar.modeIcon(MODE_LASSO), getString(R.string.tools_lasso_mode), toggle = true) { padView.toggleTool(MODE_LASSO) }
             // 「切换笔」只在笔模式下出现且染当前笔色（refresh() 维护），其余模式占位纯属误导
             // 长按 = 笔 / 橡皮设置面板（含「相对粗细」）——左下角的笔胶囊 2026-11-14 去掉了，设置都从这里进
             icon("pen", R.drawable.ic_pen, "切换笔") { padView.cyclePen() }.setOnLongClickListener {
@@ -1176,8 +1179,12 @@ class PadActivity : Activity(), MacClient.Callback, PadView.Listener {
         else if (scratch.boardMode && bc.paged) bar.setPageLabel("${bc.currentPageIndex() + 1}/${bc.pageCount}", "${bc.zoomPct()}%")
         else bar.setPageLabel(padView.hudPage(), padView.hudZoom())
         drawer.setCurrentPage(padView.topVisiblePage())   // 目录的「当前章节」追踪
-        bar.setIcon("mode", TopBar.modeIcon(padView.mode))
-        bar.setActive("mode", padView.mode != MODE_PAGE)
+        // 模式键显示当前书写档（在翻页 / 框选里显示上一次的书写档），只在书写档里点亮；同模式1 `setModeKeys`
+        val writing = padView.mode == MODE_NOTE || padView.mode == MODE_ERASE
+        bar.setIcon("mode", TopBar.modeIcon(if (writing) padView.mode else padView.writeMode))
+        bar.setActive("mode", writing)
+        bar.setActive("pageMode", padView.mode == MODE_PAGE)
+        bar.setActive("lassoMode", padView.mode == MODE_LASSO)
         bar.setActive("ruler", padView.rulerOn)
         bar.setActive("scratch", scratch.isOpen)
         bar.setActive("lock", padView.zoomLocked)

@@ -9,6 +9,7 @@ import android.graphics.ColorMatrixColorFilter
 import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.drawable.Drawable
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -16,6 +17,7 @@ import android.util.AttributeSet
 import android.util.Log
 import android.view.MotionEvent
 import android.view.View
+import android.widget.Magnifier
 import com.xvan.unireader.R
 import java.util.UUID
 import kotlin.math.abs
@@ -352,7 +354,19 @@ open class PageCanvasView @JvmOverloads constructor(
     // —— 工具状态（Mac 推送为运行时唯一源，内置 4 支仅兜底） ——
     // 注意：setter 保持 private——`protected set` 生成的 setMode(I)/setPenIndex(I) 会与下面
     // 同名的 setMode()/setPenIndex() 撞 JVM 签名。改工具状态一律走那两个函数。
+    @set:JvmName("assignMode")   // 与下面的 setMode(Int) 错开 JVM 签名
     var mode = MODE_NOTE
+        private set(v) {
+            if (v == MODE_NOTE || v == MODE_ERASE) writeMode = v
+            field = v
+        }
+
+    /**
+     * 最近一次的书写档（笔记 / 擦除）。顶栏 2026-12-11 起拆开（用户：手机上轮一圈太绕）：模式键只在
+     * 写字 ⇄ 橡皮间切（[toggleWriteMode]），翻页 / 框选 / 选字各一颗开关（[toggleTool]）——
+     * 关掉这些开关、或在这些档里按模式键，都回到它；模式键在这些档里也显示它的图标。
+     */
+    var writeMode = MODE_NOTE
         private set
     var penIndex = 0
         private set
@@ -523,6 +537,24 @@ open class PageCanvasView @JvmOverloads constructor(
         invalidate()
         onHudChanged()
     }
+
+    /**
+     * 顶栏模式键：笔记 ⇄ 擦除；在翻页 / 框选 / 选字里按 = 回到 [writeMode]。
+     * （笔侧键短按仍走 [cycleMode] 轮全部模式，平板上的老用法不变。）
+     */
+    fun toggleWriteMode() = setModeLocal(
+        when (mode) {
+            MODE_NOTE -> MODE_ERASE
+            MODE_ERASE -> MODE_NOTE
+            else -> writeMode
+        },
+    )
+
+    /**
+     * 翻页 / 框选 / 选字的独立开关：开 = 切进 [m]，关 = 回到 [writeMode]。本端没有的档（模式2 的选字）、
+     * 书写锁定时，[setModeLocal] 会拦下。
+     */
+    fun toggleTool(m: Int) = setModeLocal(if (mode == m) writeMode else m)
 
     /** e 键：橡皮 ⇄ 笔记 来回切（Mac 单键监视器 / web toggleErase 同语义）。 */
     fun toggleEraser() = setModeLocal(if (mode == MODE_ERASE) MODE_NOTE else MODE_ERASE)
@@ -1338,6 +1370,7 @@ open class PageCanvasView @JvmOverloads constructor(
     /** 拖动中：锚点 → 当前点重算选区 */
     private fun moveTextSelect(x: Float, y: Float) {
         val a = textSelAnchor ?: return
+        showMagnifier(x, y)
         val loc = locate(x, y) ?: return
         textSelActive = true
         setTextSelection(TextSelect.select(textProvider, a, TextSelect.Point(loc.page, loc.nx, loc.ny)))
@@ -1346,6 +1379,36 @@ open class PageCanvasView @JvmOverloads constructor(
     private fun endTextSelect() {
         textSelAnchor = null
         textSelActive = false
+        hideMagnifier()
+    }
+
+    /**
+     * 划字拖动时的放大镜（2026-12-11 用户：手机上手指压着字、看不清划到哪了）。用系统的 `Magnifier`
+     * （同系统文本框长按选字那只），放大的是屏幕上这块画布当时的样子，选区蓝块一起在里面。
+     * 浮在落点正上方，手指挡不住；松手 / 取消 / 变双指即收（[endTextSelect]）。API 28 起才有，更老的系统不显示。
+     */
+    private var magnifier: Magnifier? = null
+
+    private fun showMagnifier(x: Float, y: Float) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return
+        val m = magnifier ?: (
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                Magnifier.Builder(this)
+                    .setSize(dp(150f).roundToInt(), dp(56f).roundToInt())
+                    .setInitialZoom(1.8f)
+                    .setCornerRadius(dp(12f))
+                    .setDefaultSourceToMagnifierOffset(0, -dp(64f).roundToInt())
+                    .build()
+            } else {
+                @Suppress("DEPRECATION")
+                Magnifier(this)
+            }
+            ).also { magnifier = it }
+        m.show(x, y.coerceIn(barH, height.toFloat()))
+    }
+
+    private fun hideMagnifier() {
+        magnifier?.dismiss()
     }
 
     /**
@@ -1487,6 +1550,7 @@ open class PageCanvasView @JvmOverloads constructor(
         radialActive = false
         radial = null
         pressRing = null
+        hideMagnifier()
         clearTextSelection()   // 选区也是瞬态的：切走这个标签页再回来，不该还挂着一段蓝
         invalidate()
     }
@@ -3176,7 +3240,7 @@ open class PageCanvasView @JvmOverloads constructor(
                 probeAt(x, y, tmp2)
                 probeBatch.add(Pt2(tmp2[0], tmp2[1]))
             }
-            if (radialActive) return
+            if (radialActive) { hideMagnifier(); return }
             moveTextSelect(x, y)
             return
         }
@@ -3346,6 +3410,7 @@ open class PageCanvasView @JvmOverloads constructor(
 
     override fun onDetachedFromWindow() {
         handler.removeCallbacksAndMessages(null)
+        hideMagnifier()
         fingerGate.detach()
         super.onDetachedFromWindow()
     }

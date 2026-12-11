@@ -153,6 +153,10 @@
     <string name="tools_h_lock">锁定水平滚动</string>
     <string name="tools_write_lock">书写锁定</string>
     <string name="tools_relative_ink">相对粗细</string>
+    <string name="tools_write_mode">写字 / 橡皮</string>
+    <string name="tools_page_mode">翻页</string>
+    <string name="tools_lasso_mode">框选</string>
+    <string name="tools_text_select">选字</string>
     <string name="side_key_tool_title">选择工具</string>
     <string name="side_key_pen_title">选择笔</string>
     <string name="tools_layers">图层…</string>

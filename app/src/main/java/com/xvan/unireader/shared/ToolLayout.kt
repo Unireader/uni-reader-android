@@ -81,7 +81,7 @@ class ToolLayout(val groups: MutableList<Group>, val known: MutableSet<String>) 
                 Group(
                     G_PEN, "",
                     // writeLock（书写锁定）紧跟模式 / 笔：它锁的就是这两颗键能切到哪（用户 2026-09-27 定）
-                    mutableListOf("mode", "pen", "writeLock", "ruler", "undo", "redo", "clipCut", "clipCopy", "clipPaste"),
+                    mutableListOf("mode", "pen", "pageMode", "lassoMode", "textSel", "writeLock", "ruler", "undo", "redo", "clipCut", "clipCopy", "clipPaste"),
                     docked = true,
                 ),
                 Group(G_PAGE, "", mutableListOf("scratch", "lock", "canvas", "ref", "agent"), docked = true),

@@ -766,10 +766,25 @@ class ReaderActivity : Activity() {
             icon("jumpForward", R.drawable.ic_jump_forward, getString(R.string.jump_forward), spillFirst = true, available = { cur() != null }) {
                 jumpStep(back = false)
             }.setOnLongClickListener { showJumpHistory(); true }
-            // 模式键：图标随当前模式变，点一下轮换（环形盘/侧键/Mac 远程仍各自有效，这只是多一条路）
+            // 模式键：只在 写字 ⇄ 橡皮 间切；翻页 / 框选 / 选字是下面各自独立的开关（2026-12-11 用户：手机上轮一圈太绕）。
+            // 在那几档里时它显示上一次的书写档、按一下回去（环形盘 / 侧键 / 快捷键仍各自有效，侧键短按照旧轮全部模式）
             // （模式 / 笔 / 尺子走 toolCanvas：画板标签里切的是画板那份工具状态）
-            icon("mode", TopBar.modeIcon(MODE_PAGE), "切换模式") {
-                toolCanvas()?.cycleMode()
+            icon("mode", TopBar.modeIcon(MODE_NOTE), getString(R.string.tools_write_mode)) {
+                toolCanvas()?.toggleWriteMode()
+                refreshHud()
+            }
+            val anyCanvas = { toolCanvas() != null }
+            icon("pageMode", TopBar.modeIcon(MODE_PAGE), getString(R.string.tools_page_mode), toggle = true, available = anyCanvas) {
+                toolCanvas()?.toggleTool(MODE_PAGE)
+                refreshHud()
+            }
+            icon("lassoMode", TopBar.modeIcon(MODE_LASSO), getString(R.string.tools_lasso_mode), toggle = true, available = anyCanvas) {
+                toolCanvas()?.toggleTool(MODE_LASSO)
+                refreshHud()
+            }
+            // 选字（划字高亮 / 批注 / 复制）只对 PDF 有意义：画板 / 草稿纸没有文本层
+            icon("textSel", TopBar.modeIcon(MODE_TEXT), getString(R.string.tools_text_select), toggle = true, available = { cur() != null }) {
+                cur()?.toggleTool(MODE_TEXT)
                 refreshHud()
                 warnIfNoTextLayer()
             }
@@ -1110,6 +1125,7 @@ class ReaderActivity : Activity() {
             // 习题页铺到屏幕底：底部「上一题 / 下一题」那条要让开手势条 / 导航栏（手机上才明显，平板底边一直有余量），
             // 横屏手机侧边的导航栏 / 挖孔同理
             exercise.screen.setSystemInsets(left, right, bottom)
+            selectBar.setSideInsets(left, right)   // 划字浮条：横屏手机左右让开导航栏 / 挖孔
         }
     }
 
@@ -3302,8 +3318,8 @@ class ReaderActivity : Activity() {
         drawer.setCurrentPage(canvas.topVisiblePage())   // 目录的「当前章节」追踪（同模式2）
         // 模式键的图标随当前模式变，开关键按下去是 accent 底色——两模式同一套表达（shared/TopBar）
         // 翻页模式不点亮：它是"没在写字"的常态，常态不该一直亮着
-        bar.setIcon("mode", TopBar.modeIcon(canvas.mode))
-        bar.setActive("mode", canvas.mode != MODE_PAGE)
+        setModeKeys(canvas)
+        bar.setActive("textSel", canvas.mode == MODE_TEXT)
         bar.setActive("ruler", canvas.rulerOn)
         bar.setActive("lock", canvas.zoomLocked)
         bar.setActive("canvas", canvas.canvasModeOn())
@@ -3330,6 +3346,18 @@ class ReaderActivity : Activity() {
     }
 
     /**
+     * 模式键与翻页 / 框选两颗开关的显示（PDF 与画板同一套）：模式键显示当前书写档（在别的档里显示上一次的书写档），
+     * 只在书写档里点亮；翻页 / 框选在各自的档里点亮。
+     */
+    private fun setModeKeys(c: LocalCanvasView) {
+        val writing = c.mode == MODE_NOTE || c.mode == MODE_ERASE
+        bar.setIcon("mode", TopBar.modeIcon(if (writing) c.mode else c.writeMode))
+        bar.setActive("mode", writing)
+        bar.setActive("pageMode", c.mode == MODE_PAGE)
+        bar.setActive("lassoMode", c.mode == MODE_LASSO)
+    }
+
+    /**
      * 画板标签的顶栏：模式键、笔、尺子照常（对 [boardTools]），页码处显示「—」与画板缩放，
      * 框选模式下剪贴板三件作用在画板上（[BoardController.clipCopy]）。
      */
@@ -3345,8 +3373,7 @@ class ReaderActivity : Activity() {
             bar.setVisible("pen", false)
             return
         }
-        bar.setIcon("mode", TopBar.modeIcon(c.mode))
-        bar.setActive("mode", c.mode != MODE_PAGE)
+        setModeKeys(c)
         bar.setActive("ruler", c.rulerOn)
         bar.setActive("twoFinger", c.twoFingerScroll)
         bar.setActive("writeLock", c.writingLocked)

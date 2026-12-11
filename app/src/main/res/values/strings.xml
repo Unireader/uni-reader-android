@@ -157,6 +157,10 @@
     <string name="tools_h_lock">Lock horizontal scrolling</string>
     <string name="tools_write_lock">Writing lock</string>
     <string name="tools_relative_ink">Relative ink width</string>
+    <string name="tools_write_mode">Pen / eraser</string>
+    <string name="tools_page_mode">Pan</string>
+    <string name="tools_lasso_mode">Lasso</string>
+    <string name="tools_text_select">Select text</string>
     <string name="side_key_tool_title">Choose tool</string>
     <string name="side_key_pen_title">Choose pen</string>
     <string name="tools_layers">Layers…</string>
