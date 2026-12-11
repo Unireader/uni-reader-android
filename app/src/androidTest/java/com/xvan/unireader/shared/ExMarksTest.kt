@@ -129,8 +129,16 @@ class ExMarksTest {
             val d = r.body.resources.displayMetrics.density
             val rect = r.body.engine.firstRect(at, 2)
             assertNotNull("「22」排出来了", rect)
-            pos = ExMarks.positionAt(r.body, r.body.paddingLeft + rect!!.centerX() * d, r.body.paddingTop + rect.centerY() * d)
+            pos = ExMarks.positionAt(r.body, r.body.paddingLeft + rect!!.centerX() * d, r.body.paddingTop + rect.centerY() * d) ?: -1
         }
         assertTrue("点在「22」上换回它的源码位置：$pos（应在 $at..${at + 2}）", pos in at..at + 2)
+    }
+
+    @Test
+    fun tapOutsideTextIsNull() {
+        val r = row("短")
+        var pos: Int? = 0
+        scenario.onActivity { pos = ExMarks.positionAt(r.body, r.body.width - 2f, r.body.height / 2f) }
+        assertEquals("行尾以外不算点到字", null, pos)
     }
 }

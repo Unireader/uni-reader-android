@@ -58,6 +58,16 @@ class NoteBubbleTextTest {
     }
 
     @Test
+    fun headingsUseTheCompactScale() {
+        val compact = NoteBubbleText.layout(ctx, "# 一级标题", 600f, 20f, 0).height
+        val plain = tech.xvanturing.markdownengine.MdTextBlock(600f / 20f * NoteBubbleText.REF_FS, NoteBubbleText.REF_FS).use {
+            it.markdown = "# 一级标题"
+            it.height
+        }
+        assertTrue("气泡里的一级标题用小尺度，比引擎默认（2 倍字号）矮：$compact vs $plain", compact < plain * 0.85f)
+    }
+
+    @Test
     fun drawRespectsClip() {
         val fs = 20f
         val block = NoteBubbleText.layout(ctx, long, 300f, fs, 0)

@@ -11,6 +11,7 @@ import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
+import com.xvan.unireader.shared.MdLook
 import com.xvan.unireader.shared.MdStream
 import tech.xvanturing.markdownengine.MarkdownStaticView
 import android.widget.TextView
@@ -1004,7 +1005,10 @@ class AgentPanel(private val a: Activity, private val host: AgentHost) {
             thinkBuf.setLength(0)
         }
 
-        private fun newText(): MarkdownStaticView = MarkdownStaticView(a).also { transcript.addView(it, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) }) }
+        private fun newText(): MarkdownStaticView = MarkdownStaticView(a).apply {
+            MdLook.compact(engine)
+            MdLook.system(engine, a)
+        }.also { transcript.addView(it, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) }) }
 
         private fun newThinking(): TextView = TextView(a).apply {
             textSize = 13f

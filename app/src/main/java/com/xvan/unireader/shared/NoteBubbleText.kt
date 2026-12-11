@@ -2,10 +2,12 @@ package com.xvan.unireader.shared
 
 import android.content.Context
 import android.graphics.Canvas
+import android.graphics.Color
 import android.os.Handler
 import android.os.Looper
 import android.view.View
 import tech.xvanturing.markdownengine.MdTextBlock
+import tech.xvanturing.markdownengine.MdThemeColor
 import java.util.WeakHashMap
 import kotlin.math.roundToInt
 
@@ -25,6 +27,8 @@ import kotlin.math.roundToInt
 object NoteBubbleText {
     /** 参考字号（px）：排版都在这个字号下做 */
     const val REF_FS = 40f
+    /** 正文颜色（气泡底色是固定的浅纸色，不跟深浅色走，见 `PadOverlays.drawNoteBubble`） */
+    private val TEXT_COLOR = Color.rgb(31, 31, 33)
 
     private val cache = object : LinkedHashMap<String, MdTextBlock>(64, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, MdTextBlock>): Boolean {
@@ -43,13 +47,15 @@ object NoteBubbleText {
 
     /**
      * 按参考字号排好的块（[contentW] / [fs] 是屏上的排版宽与字号）。气泡底色是固定的浅纸色，不跟深浅色走，
-     * 所以一律用引擎的浅色主题（见 `PadOverlays.drawNoteBubble`）。
+     * 所以一律用引擎的浅色主题 + 固定的深灰正文；标题用小尺度（[MdLook.compact]，同 Mac 气泡）。
      */
     @Suppress("UNUSED_PARAMETER")
     fun layout(ctx: Context, text: String, contentW: Float, fs: Float, maxLines: Int): MdTextBlock {
         val refW = (contentW / fs * REF_FS).roundToInt().coerceAtLeast(1)
         return cache.getOrPut(key(text, refW, maxLines)) {
             MdTextBlock(refW.toFloat(), REF_FS, maxLines, dark = false).apply {
+                MdLook.compact(engine)
+                engine.setThemeColor(MdThemeColor.TEXT, TEXT_COLOR)
                 markdown = text
                 onChange = { main.post { for (v in views.keys) v.invalidate() } }
             }

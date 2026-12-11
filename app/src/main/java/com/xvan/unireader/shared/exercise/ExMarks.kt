@@ -56,11 +56,8 @@ object ExMarks {
         v.setHighlights(list.mapNotNull { h -> locate(h.text, h.nth, plain)?.let { it to h.color } })
     }
 
-    /** 视图像素 (x, y) 处最近的源码位置（只读视图不自己滚动，没有滚动偏移；同原来 `TextView.getOffsetForPosition`）。 */
-    fun positionAt(v: MarkdownStaticView, x: Float, y: Float): Int {
-        val d = v.resources.displayMetrics.density
-        return v.engine.indexAt((x - v.paddingLeft) / d, (y - v.paddingTop) / d)
-    }
+    /** 视图像素 (x, y) 点到的那个字的源码位置；点在字外面（行间、行尾以外、页边）→ null（引擎 v0.39.0 `positionAt`）。 */
+    fun positionAt(v: MarkdownStaticView, x: Float, y: Float): Int? = v.positionAt(x, y)
 
     /** 选中一段文字后多给的菜单项：标题 + 点了做什么。 */
     class Item(val title: String, val run: () -> Unit)

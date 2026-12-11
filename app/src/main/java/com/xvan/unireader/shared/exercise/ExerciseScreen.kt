@@ -26,6 +26,7 @@ import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
 import com.xvan.unireader.R
+import com.xvan.unireader.shared.MdLook
 import com.xvan.unireader.shared.Ui
 import tech.xvanturing.markdownengine.MarkdownStaticView
 import tech.xvanturing.markdownengine.MarkdownView
@@ -632,7 +633,7 @@ class ExerciseScreen(private val a: Activity, private val host: ExHost) {
         val gd = GestureDetector(a, object : GestureDetector.SimpleOnGestureListener() {
             override fun onDown(e: MotionEvent) = true
             override fun onSingleTapUp(e: MotionEvent): Boolean {
-                val off = ExMarks.positionAt(v, e.x, e.y)
+                val off = ExMarks.positionAt(v, e.x, e.y) ?: return false
                 for (m in BLANK_LABEL.findAll(v.markdown)) {
                     if (off in m.range.first..m.range.last + 1) { goBlank(m.groupValues[1]); return true }
                 }
@@ -1673,6 +1674,8 @@ class ExerciseScreen(private val a: Activity, private val host: ExHost) {
      */
     private fun blocks(size: Float) = MarkdownStaticView(a).apply {
         engine.setTheme(MarkdownView.isNight(a), size * a.resources.configuration.fontScale)
+        MdLook.compact(engine)
+        MdLook.system(engine, a)
         selectable = false
     }
 
