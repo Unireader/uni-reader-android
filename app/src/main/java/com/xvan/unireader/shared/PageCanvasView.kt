@@ -1358,8 +1358,110 @@ open class PageCanvasView @JvmOverloads constructor(
         invalidate()
     }
 
+    // —— 选区两端的把手（2026-12-11 用户：要像系统选字那样有两个把手、能改范围）——
+    //
+    // 把手图形用系统的 `textSelectHandleLeft/Right`（随主题着色，与系统文本框长按选字的那两只同一套），
+    // 尖角对准选区首字左下 / 末字右下。拖把手 = 以**另一端**为锚点重新拖选（还是 `TextSelect.select`
+    // 那一套，判据不变），所以本端不另写选区算法；落点按抓住时的偏移挪回到字的那一行，手指在字下面也不跑行。
+
+    /** 选区的一端：[pt] 是那一端的字边（行中线）在页内的位置，(sx, sy) 是屏幕上把手尖角（行框底边那一角） */
+    private class SelEnd(val pt: TextSelect.Point, val sx: Float, val sy: Float, val midY: Float)
+
+    private val handleLeft: Drawable? by lazy { themeDrawable(android.R.attr.textSelectHandleLeft) }
+    private val handleRight: Drawable? by lazy { themeDrawable(android.R.attr.textSelectHandleRight) }
+
+    private fun themeDrawable(attr: Int): Drawable? {
+        val a = context.obtainStyledAttributes(intArrayOf(attr))
+        try {
+            return a.getDrawable(0)
+        } finally {
+            a.recycle()
+        }
+    }
+
+    /** 拖把手时：落点 + 这个偏移 = 字那一行上的点（抓住时把手尖角与行中线的差） */
+    private var handleGrabDx = 0f
+    private var handleGrabDy = 0f
+
+    /** 选区首 / 末两端（阅读顺序：首页第一个行框的左边、末页最后一个行框的右边） */
+    private fun selEnds(sel: TextSelection): Pair<SelEnd, SelEnd>? {
+        val pages = sel.pages
+        if (pages.isEmpty()) return null
+        val fp = pages.first()
+        val lp = pages.last()
+        val f = sel.rects[fp]?.firstOrNull() ?: return null
+        val l = sel.rects[lp]?.lastOrNull() ?: return null
+        // 页内点往字里收一丝：正落在行框边上时，横向挨着的另一行（另一列）也算「包含」它
+        val fIn = f[2] * 0.001f
+        val lIn = l[2] * 0.001f
+        val start = SelEnd(
+            TextSelect.Point(fp, f[0] + fIn, f[1] + f[3] / 2f),
+            viewX(fp, f[0]), viewY(fp, f[1] + f[3]), viewY(fp, f[1] + f[3] / 2f),
+        )
+        val end = SelEnd(
+            TextSelect.Point(lp, l[0] + l[2] - lIn, l[1] + l[3] / 2f),
+            viewX(lp, l[0] + l[2]), viewY(lp, l[1] + l[3]), viewY(lp, l[1] + l[3] / 2f),
+        )
+        return start to end
+    }
+
+    /** 把手图形在屏幕上的框（系统的摆法：图形顶边贴行框底边，尖角左手在宽的 3/4 处、右手在 1/4 处） */
+    private fun handleBounds(e: SelEnd, left: Boolean, out: RectF): Boolean {
+        val d = (if (left) handleLeft else handleRight) ?: return false
+        val w = d.intrinsicWidth.toFloat()
+        val h = d.intrinsicHeight.toFloat()
+        val hot = if (left) w * 3f / 4f else w / 4f
+        out.set(e.sx - hot, e.sy, e.sx - hot + w, e.sy + h)
+        return true
+    }
+
+    /** 落点在哪只把手上：返回 (被抓住的那一端, 另一端)；没有选区 / 没点中 = null。热区至少 48dp 见方 */
+    private fun handleAt(x: Float, y: Float): Pair<SelEnd, SelEnd>? {
+        val sel = textSelection ?: return null
+        val (start, end) = selEnds(sel) ?: return null
+        val r = RectF()
+        val minHalf = dp(24f)
+        var best: Pair<SelEnd, SelEnd>? = null
+        var bestD = Float.MAX_VALUE
+        for ((grab, other, left) in listOf(Triple(start, end, true), Triple(end, start, false))) {
+            if (!handleBounds(grab, left, r)) continue
+            val hw = max(r.width() / 2f, minHalf)
+            val hh = max(r.height() / 2f, minHalf)
+            val dx = abs(x - r.centerX())
+            val dy = abs(y - r.centerY())
+            if (dx > hw || dy > hh) continue
+            val d = hypot(dx, dy)
+            if (d < bestD) { bestD = d; best = grab to other }
+        }
+        return best
+    }
+
+    private fun drawSelectionHandles(canvas: Canvas) {
+        if (mode != MODE_TEXT) return
+        val sel = textSelection ?: return
+        val (start, end) = selEnds(sel) ?: return
+        val r = RectF()
+        for ((e, left) in listOf(start to true, end to false)) {
+            if (e.sy < barH - dp(4f) || e.sy > height) continue   // 那一端滚出视口（或缩在顶栏底下）就不画
+            val d = (if (left) handleLeft else handleRight) ?: continue
+            if (!handleBounds(e, left, r)) continue
+            d.setBounds(r.left.roundToInt(), r.top.roundToInt(), r.right.roundToInt(), r.bottom.roundToInt())
+            d.draw(canvas)
+        }
+    }
+
     /** 落点起选：记锚点。返回 false = 这里没有文本层，别把这一下当划字（照旧平移） */
     private fun beginTextSelect(x: Float, y: Float): Boolean {
+        // 落在把手上：以另一端为锚点接着拖（= 改这一端），落点换算回字那一行
+        handleAt(x, y)?.let { (grab, other) ->
+            textSelAnchor = other.pt
+            textSelActive = false
+            handleGrabDx = grab.sx - x
+            handleGrabDy = grab.midY - y
+            return true
+        }
+        handleGrabDx = 0f
+        handleGrabDy = 0f
         val loc = locate(x, y) ?: return false
         if (textRuns[loc.page].isNullOrEmpty()) return false
         textSelAnchor = TextSelect.Point(loc.page, loc.nx, loc.ny)
@@ -1368,8 +1470,10 @@ open class PageCanvasView @JvmOverloads constructor(
     }
 
     /** 拖动中：锚点 → 当前点重算选区 */
-    private fun moveTextSelect(x: Float, y: Float) {
+    private fun moveTextSelect(x0: Float, y0: Float) {
         val a = textSelAnchor ?: return
+        val x = x0 + handleGrabDx   // 拖把手时挪回字那一行（普通拖选偏移为 0）
+        val y = y0 + handleGrabDy
         showMagnifier(x, y)
         val loc = locate(x, y) ?: return
         textSelActive = true
@@ -1379,6 +1483,8 @@ open class PageCanvasView @JvmOverloads constructor(
     private fun endTextSelect() {
         textSelAnchor = null
         textSelActive = false
+        handleGrabDx = 0f
+        handleGrabDy = 0f
         hideMagnifier()
     }
 
@@ -1422,7 +1528,10 @@ open class PageCanvasView @JvmOverloads constructor(
         lastTextTapT = now
         lastTextTapX = x
         lastTextTapY = y
-        if (!isDouble) { clearTextSelection(); return }
+        if (!isDouble) {
+            if (handleAt(x, y) == null) clearTextSelection()   // 点在把手上（没拖动）不算「点空白收起」
+            return
+        }
         val loc = locate(x, y) ?: return
         setTextSelection(TextSelect.selectLine(textProvider, loc.page, loc.nx, loc.ny))
     }
@@ -1684,6 +1793,7 @@ open class PageCanvasView @JvmOverloads constructor(
         }
 
         drawLassoOverlay(canvas)
+        drawSelectionHandles(canvas)   // 选区把手压在笔迹 / 注解之上（要能看见、能抓）
 
         // 盘开着时不画进度环（环展开成盘，两者互斥）
         val rd = radial
