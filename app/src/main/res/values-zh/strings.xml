@@ -156,6 +156,8 @@
     <string name="tools_write_mode">写字 / 橡皮</string>
     <string name="tools_page_mode">翻页</string>
     <string name="tools_lasso_mode">框选</string>
+    <string name="tools_fold_bar">工具栏折叠成一行</string>
+    <string name="tools_unfold_bar">工具栏展开成多行</string>
     <string name="tools_text_select">选字</string>
     <string name="side_key_tool_title">选择工具</string>
     <string name="side_key_pen_title">选择笔</string>

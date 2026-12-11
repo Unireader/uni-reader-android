@@ -160,6 +160,8 @@
     <string name="tools_write_mode">Pen / eraser</string>
     <string name="tools_page_mode">Pan</string>
     <string name="tools_lasso_mode">Lasso</string>
+    <string name="tools_fold_bar">Fold toolbar into one row</string>
+    <string name="tools_unfold_bar">Expand toolbar to rows</string>
     <string name="tools_text_select">Select text</string>
     <string name="side_key_tool_title">Choose tool</string>
     <string name="side_key_pen_title">Choose pen</string>

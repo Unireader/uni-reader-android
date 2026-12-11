@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 只进 debug 包：界面测试用的空白页面（release 包里没有） -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application>
+        <activity
+            android:name="com.xvan.unireader.shared.ViewTestActivity"
+            android:exported="false"
+            android:theme="@style/Theme.UniReader" />
+    </application>
+</manifest>

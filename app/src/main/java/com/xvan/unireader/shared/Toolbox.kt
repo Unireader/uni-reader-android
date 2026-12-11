@@ -42,7 +42,7 @@ import kotlin.math.min
  * - 顶栏排不下：非固定组所在的那一段横向滚动；只有固定组多到放不下时，才按「先收 spillFirst，再从右往左」收进 ⋯。
  *   哪组都不在的工具也在 ⋯ 里。
  */
-class Toolbox internal constructor(private val a: Activity, private val bar: TopBar) {
+class Toolbox internal constructor(private val a: Activity, private val bar: TopBar, prefsName: String) {
 
     /** 一颗工具的说明（编辑面板与 ⋯ 菜单用）。[toggle] = 开关类，⋯ 里画成可勾选项 */
     class Meta(val key: String, val title: String, val toggle: Boolean, val spillFirst: Boolean)
@@ -87,7 +87,7 @@ class Toolbox internal constructor(private val a: Activity, private val bar: Top
 
     private val metas = LinkedHashMap<String, Meta>()
     private val cells = LinkedHashMap<String, Cell>()
-    private val prefs = a.getSharedPreferences("toolbars", Activity.MODE_PRIVATE)
+    private val prefs = a.getSharedPreferences(prefsName, Activity.MODE_PRIVATE)
     private val main = Handler(Looper.getMainLooper())
 
     /**
@@ -158,6 +158,7 @@ class Toolbox internal constructor(private val a: Activity, private val bar: Top
             if (r - l != orr - ol || b - t != ob - ot) root.post { relayout() }
         }
         if (ToolLayout.mergeNew(layout, metas.keys)) save()
+        bar.attachOverlay(root, below)   // 顶栏展开时多出来的行（盖在内容上）
         applyLayout()
     }
 
@@ -208,10 +209,11 @@ class Toolbox internal constructor(private val a: Activity, private val bar: Top
 
     /** 一组在屏幕上的那一排 */
     private inner class GroupRow(val g: ToolLayout.Group) {
-        val row = LinearLayout(a).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
+        /**
+         * 一组的横排（[FlowRow]）：并在顶栏里的组，顶栏展开时比一整行还宽才在组内折行（顶栏折叠 / 固定区里
+         * 不给宽度或单行排，于是照旧一行）；**浮着的组永远一行**（贴近屏幕边时也不折，摆位会把它挪回屏幕里）。
+         */
+        val row = FlowRow(a, if (g.docked) Ui.dp(a, TopBar.BAR_H) else 0).apply { wrap = g.docked }
         val grip = ImageView(a).apply {
             setImageResource(R.drawable.ic_grip)
             imageTintList = ColorStateList.valueOf(Ui.onSurface(a))
@@ -225,10 +227,10 @@ class Toolbox internal constructor(private val a: Activity, private val bar: Top
         init {
             // 固定组没有把手（不能拖；改它只能进编辑面板，入口在 ⋯ 里）
             if (!g.pinned) {
-                row.addView(grip, LinearLayout.LayoutParams(Ui.dp(a, GRIP_W), Ui.dp(a, Ui.TOUCH)))
+                row.addView(grip, ViewGroup.LayoutParams(Ui.dp(a, GRIP_W), Ui.dp(a, Ui.TOUCH)))
                 grip.setOnTouchListener(GripTouch(this))
             }
-            for (k in g.keys) cells[k]?.let { row.addView(it.box) }
+            for (k in g.keys) cells[k]?.let { row.addView(it.box, ViewGroup.LayoutParams(-2, -2)) }
             row.addOnLayoutChangeListener { _, l, _, r, _, ol, _, orr, _ ->
                 if (!g.docked && g.x >= 0 && r - l != orr - ol) row.post { place(this) }   // 变宽了：别伸出屏幕
             }
@@ -249,17 +251,20 @@ class Toolbox internal constructor(private val a: Activity, private val bar: Top
         bar.pinArea.removeAllViews()
         bar.dockArea.removeAllViews()
         bar.pinRightArea.removeAllViews()
-        for (g in layout.groups) {
+        // 顶栏展开（多行）时固定在左的组并进折行那段、排在最前（与折叠时「固定在左排最左」同一个先后）
+        val order = if (bar.expanded) layout.groups.sortedBy { if (it.pin == ToolLayout.PIN_LEFT) 0 else 1 } else layout.groups
+        for (g in order) {
             val gr = GroupRow(g)
             rows.add(gr)
             if (g.docked) {
-                // 固定在左 / 右的排两头、不滚动；其余在中间的滚动段里
-                val area = when (g.pin) {
-                    ToolLayout.PIN_LEFT -> bar.pinArea
-                    ToolLayout.PIN_RIGHT -> bar.pinRightArea
+                // 折叠时：固定在左 / 右的排两头、不滚动，其余在中间的滚动段里；展开时只有固定在右的还在右头
+                val area = when {
+                    g.pin == ToolLayout.PIN_RIGHT -> bar.pinRightArea
+                    g.pin == ToolLayout.PIN_LEFT && !bar.expanded -> bar.pinArea
                     else -> bar.dockArea
                 }
-                area.addView(gr.row, LinearLayout.LayoutParams(-2, -1))
+                // 中间那段（[FlowRow]）按内容高折行；两头的固定区是一行高的横排
+                area.addView(gr.row, if (area === bar.dockArea) ViewGroup.LayoutParams(-2, -2) else LinearLayout.LayoutParams(-2, -1))
             } else {
                 gr.row.background = Ui.round(Ui.surface(a), Ui.PILL, a, Ui.outline(a))
                 gr.row.setPadding(Ui.dp(a, 4), Ui.dp(a, 2), Ui.dp(a, 6), Ui.dp(a, 2))
@@ -269,6 +274,12 @@ class Toolbox internal constructor(private val a: Activity, private val bar: Top
         lastSig = ""   // 整套重建过：顶栏排不排得下必须重新量
         refresh()
     }
+
+    /** 顶栏展开 / 折叠后整套重摆 */
+    internal fun rebuild() = applyLayout()
+
+    /** 有没有顶栏上的键因为排不下收进了 ⋯（顶栏据此露折叠键） */
+    internal fun anySpilled(): Boolean = cells.values.any { it.spilled }
 
     /** 顶栏高度变了 / 屏幕转了：浮着的组重新摆位 */
     fun relayout() {
@@ -345,7 +356,7 @@ class Toolbox internal constructor(private val a: Activity, private val bar: Top
                     ?.let { setWrap(it, View.VISIBLE, blocked = true) }
             }
         }
-        val sig = StringBuilder().append(bar.pinAvailWidth())
+        val sig = StringBuilder().append(bar.pinAvailWidth()).append(bar.expanded)
         for (gr in rows) if (gr.g.docked && gr.g.pinned) {
             for (k in gr.g.keys) if (cells[k]?.live() == true) sig.append(',').append(k)
         }
@@ -376,7 +387,10 @@ class Toolbox internal constructor(private val a: Activity, private val bar: Top
      * 可见性的改动**post 到下一拍**：这里可能在布局回调里，此刻改会被本轮布局吞掉。
      */
     private fun reflow() {
-        val docked = rows.filter { it.g.docked && it.g.pinned }
+        // 顶栏展开（多行）时固定在左的组在折行那段里，排不下就折行、不收；只剩固定在右的那头还按宽度收
+        val docked = rows.filter {
+            it.g.docked && (if (bar.expanded) it.g.pin == ToolLayout.PIN_RIGHT else it.g.pinned)
+        }
         val avail = bar.pinAvailWidth()
         val spill = HashSet<Cell>()
         if (avail > 0) {

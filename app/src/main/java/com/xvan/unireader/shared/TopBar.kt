@@ -33,10 +33,16 @@ import kotlin.math.max
  * ⋯ 里 = 固定组放不下被收起来的 + 哪组都不在的工具 + [overflowItems] + 「编辑工具栏…」（常驻：固定组没有把手，
  * 编辑面板要从这里进），勾选态**每次弹出现算**，不缓存。
  */
-class TopBar(private val a: Activity) {
+class TopBar(
+    private val a: Activity,
+    /** 工具栏布局与折叠状态记在哪份本机记录里（测试用另一份，不碰用户的布局） */
+    prefsName: String = PREFS,
+) {
 
     companion object {
         const val TAG = "UniReader/TopBar"
+        const val PREFS = "toolbars"
+        private const val PREF_EXPANDED = "multiRow"
 
         /**
          * 一条栏的高度。跟着 [Ui.TOUCH] 一起收（2026-09-02 用户要求整体缩 15%：56→48）——
@@ -62,7 +68,7 @@ class TopBar(private val a: Activity) {
     class MenuItem(val title: String, val checked: Boolean? = null, val enabled: Boolean = true, val onClick: () -> Unit)
 
     /** 可自由编组的工具（顶栏上的键、画板 / 草稿纸控制栏、⋯ 里的操作都登记在这里） */
-    val tools = Toolbox(a, this)
+    val tools = Toolbox(a, this, prefsName)
 
     /** 并在顶栏里的**固定**组：排在最左、不跟着横向滚动（由 [Toolbox] 管） */
     val pinArea = LinearLayout(a).apply {
@@ -70,11 +76,12 @@ class TopBar(private val a: Activity) {
         gravity = Gravity.CENTER_VERTICAL
     }
 
-    /** 并在顶栏里的其余组按先后摆在这里，排不下就横向滚动（由 [Toolbox] 管） */
-    val dockArea = LinearLayout(a).apply {
-        orientation = LinearLayout.HORIZONTAL
-        gravity = Gravity.CENTER_VERTICAL
-    }
+    /**
+     * 并在顶栏里的组按先后摆在这里（由 [Toolbox] 管）。折叠时只放不固定的组、排不下单行横向滚动；
+     * 展开时固定在左的组也放进来（排在前面），第一行放不下的组挪进盖在内容上的浮层（[moreArea] / [extraPanel]）
+     * （2026-12-11 用户定，见 [expanded]）。
+     */
+    val dockArea = FlowRow(a, Ui.dp(a, BAR_H))
 
     /** 并在顶栏里的**固定在右**的组：排在 ⋯ 左边、不跟着横向滚动（由 [Toolbox] 管） */
     val pinRightArea = LinearLayout(a).apply {
@@ -122,26 +129,222 @@ class TopBar(private val a: Activity) {
         setOnLongClickListener { tools.openEditor(); true }
     }
 
-    /** 一整条（含状态栏让位 + 底部 1px 细线）。高度用 [height] 拿，画布据此让开 */
+    private val prefs = a.getSharedPreferences(prefsName, Activity.MODE_PRIVATE)
+
+    /**
+     * 多行（2026-12-11 用户：「工具栏可以支持多栏吗？多栏也可以折叠为一栏」）：展开时一行排不下的组摆进顶栏下面
+     * 盖在内容上的浮层里、自动折行（不往 ⋯ 里收，顶栏与画布高度不变），折叠时回到原来的单行（中间那段横向滚动、
+     * 固定组放不下的收进 ⋯）。
+     * 记在本机、两模式共用。只在一行确实排不下时才露出 [foldBtn]。
+     */
+    var expanded: Boolean = prefs.getBoolean(PREF_EXPANDED, true)
+        private set
+
+    private val foldBtn: ImageButton = Ui.iconButton(a, R.drawable.ic_chevron_up, a.getString(R.string.tools_fold_bar), Ui.barOn(a)) {
+        setExpanded(!expanded)
+    }.apply { visibility = View.GONE }
+
+    /** 一整条（含状态栏让位 + 底部 1px 细线）。**永远一行高**（多出来的行在 [extraPanel] 里盖在内容上），画布按 [height] 让开 */
     val view: LinearLayout
 
-    /** 非固定组的那一段：吃掉固定区与 [tail] 之外的全部宽度，排不下就横向滚动（2026-09-26 用户定：滚动，不往 ⋯ 里收） */
+    /** 非固定组的那一段（折叠时）：吃掉固定区与 [tail] 之外的全部宽度，排不下就横向滚动（2026-09-26 用户定：滚动，不往 ⋯ 里收） */
     private val iconScroll = HorizontalScrollView(a).apply {
         isHorizontalScrollBarEnabled = false
-        addView(dockArea)
     }
 
-    private val contentRow = LinearLayout(a).apply {
-        orientation = LinearLayout.HORIZONTAL
-        gravity = Gravity.CENTER_VERTICAL
-        addView(pinArea, LinearLayout.LayoutParams(-2, Ui.dp(a, BAR_H)))
-        addView(iconScroll, LinearLayout.LayoutParams(0, Ui.dp(a, BAR_H), 1f))
-        addView(tail, LinearLayout.LayoutParams(-2, -1).apply { gravity = Gravity.CENTER_VERTICAL })
+    /** 顶栏那一行，排法见 [ContentRow] */
+    private val contentRow = ContentRow()
+
+    /**
+     * 展开时第一行放不下的组（按先后，从第一颗放不下的组起往后全部）：折成几行，摆在 [extraPanel] 里。
+     * 一组比一整行还宽才在组内折。
+     */
+    val moreArea = FlowRow(a, Ui.dp(a, BAR_H)).apply { wrap = true }
+
+    /**
+     * 多出来的行：**盖在内容上的一块**（2026-12-11 用户：「多行工具需要覆盖在主内容上，不能占用垂直空间」），
+     * 紧贴顶栏下沿、与顶栏同底色，挂在宿主根布局上（[attachOverlay]）；顶栏与画布的高度都不变。
+     * 吃掉落在它上面的触摸（不穿到页面上）。只在展开且确有放不下的组时显示。
+     */
+    internal val extraPanel = LinearLayout(a).apply {
+        orientation = LinearLayout.VERTICAL
+        isClickable = true
+        visibility = View.GONE
+        setBackgroundColor(Ui.col(a, R.color.bar_scrim))
+        setPadding(Ui.dp(a, 4), 0, Ui.dp(a, 4), 0)
+        addView(moreArea, LinearLayout.LayoutParams(-1, -2))
+        addView(
+            View(a).apply { setBackgroundColor(Ui.col(a, R.color.bar_outline)) },
+            LinearLayout.LayoutParams(-1, 1),
+        )
     }
+
+    private var overlayRoot: FrameLayout? = null
+
+    /**
+     * 顶栏的那一行（永远一行高）：固定在左 | 中间那段 | 尾段（固定在右 + 折叠键 + ⋯）。
+     * 中间那段折叠时是 [iconScroll]（排不下横向滚动），展开时是 [dockArea]（只放第一行放得下的组，其余在 [moreArea]）。
+     */
+    private inner class ContentRow : android.view.ViewGroup(a) {
+        private val lineH = Ui.dp(a, BAR_H)
+        private val exact = { v: Int -> MeasureSpec.makeMeasureSpec(max(0, v), MeasureSpec.EXACTLY) }
+        private val atMost = { v: Int -> MeasureSpec.makeMeasureSpec(max(0, v), MeasureSpec.AT_MOST) }
+
+        override fun onMeasure(widthSpec: Int, heightSpec: Int) {
+            val w = MeasureSpec.getSize(widthSpec)
+            tail.measure(atMost(w), exact(lineH))
+            if (expanded) {
+                pinArea.measure(exact(0), exact(lineH))
+                dockArea.measure(exact(w - tail.measuredWidth), exact(lineH))
+            } else {
+                pinArea.measure(atMost(w - tail.measuredWidth), exact(lineH))
+                iconScroll.measure(exact(w - tail.measuredWidth - pinArea.measuredWidth), exact(lineH))
+            }
+            setMeasuredDimension(w, lineH)
+        }
+
+        override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
+            val w = r - l
+            tail.layout(w - tail.measuredWidth, 0, w, tail.measuredHeight)
+            pinArea.layout(0, 0, pinArea.measuredWidth, pinArea.measuredHeight)
+            val mid = if (expanded) dockArea else iconScroll
+            val x = pinArea.measuredWidth
+            mid.layout(x, 0, x + mid.measuredWidth, mid.measuredHeight)
+        }
+    }
+
+    private fun placeDock() {
+        moveAllInto(dockArea)
+        (dockArea.parent as? android.view.ViewGroup)?.removeView(dockArea)
+        (iconScroll.parent as? android.view.ViewGroup)?.removeView(iconScroll)
+        if (expanded) {
+            contentRow.addView(dockArea, android.view.ViewGroup.LayoutParams(-1, Ui.dp(a, BAR_H)))
+        } else {
+            iconScroll.addView(dockArea, FrameLayout.LayoutParams(-2, Ui.dp(a, BAR_H)))
+            contentRow.addView(iconScroll, android.view.ViewGroup.LayoutParams(-1, Ui.dp(a, BAR_H)))
+        }
+        foldBtn.setImageResource(if (expanded) R.drawable.ic_chevron_up else R.drawable.ic_chevron_down)
+        foldBtn.contentDescription = a.getString(if (expanded) R.string.tools_fold_bar else R.string.tools_unfold_bar)
+    }
+
+    /** [dockArea] 与 [moreArea] 里的组按先后排成一列 */
+    private fun dockedRows(): List<View> =
+        List(dockArea.childCount) { dockArea.getChildAt(it) } + List(moreArea.childCount) { moreArea.getChildAt(it) }
+
+    /** 把 [moreArea] 里的组挪回 [dockArea] 末尾（折叠时 / 重新分配前） */
+    private fun moveAllInto(target: FlowRow) {
+        val rows = dockedRows()
+        dockArea.removeAllViews()
+        moreArea.removeAllViews()
+        for (v in rows) target.addView(v, android.view.ViewGroup.LayoutParams(-2, -2))
+    }
+
+    fun setExpanded(on: Boolean) {
+        if (expanded == on) return
+        expanded = on
+        prefs.edit().putBoolean(PREF_EXPANDED, on).apply()
+        placeDock()
+        tools.rebuild()   // 固定在左的组换地方（展开时并进中间那段），整套重摆
+    }
+
+    /**
+     * 宿主根布局建好后调一次（[Toolbox.attach] 里）：把 [extraPanel] 挂上去（插在 [below] 之下，抽屉照旧盖在最上面）。
+     * 之后根布局每排一次就重新分配一次哪些组放得下第一行、摆正浮层位置（只在真变了时才动视图）。
+     */
+    internal fun attachOverlay(root: FrameLayout, below: View?) {
+        overlayRoot = root
+        (extraPanel.parent as? android.view.ViewGroup)?.removeView(extraPanel)
+        val lp = FrameLayout.LayoutParams(-1, -2, Gravity.TOP)
+        val idx = below?.let { root.indexOfChild(it) } ?: -1
+        if (idx >= 0) root.addView(extraPanel, idx, lp) else root.addView(extraPanel, lp)
+        root.viewTreeObserver.addOnGlobalLayoutListener { requestSync() }
+    }
+
+    private var syncPosted = false
+
+    /** 布局回调里不能改视图树（会被本轮布局吞掉），合并到下一拍 */
+    private fun requestSync() {
+        if (syncPosted) return
+        syncPosted = true
+        view.post {
+            syncPosted = false
+            distribute()
+            syncFoldBtn()
+            syncOverlay()
+        }
+    }
+
+    /**
+     * 展开时按先后把组分到第一行（[dockArea]，宽 = 整行减尾段）与浮层（[moreArea]）：从第一个放不下的组起，后面全进浮层，
+     * 先后不变。组宽按「排成一行」的自然宽度算（与它眼下在哪无关），所以分配结果只取决于宽度，不会来回跳。
+     */
+    private fun distribute() {
+        if (!expanded) {
+            if (moreArea.childCount > 0) moveAllInto(dockArea)
+            return
+        }
+        if (contentRow.width <= 0) return
+        val avail = contentRow.width - tail.width
+        val rows = dockedRows()
+        val unspec = View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
+        var x = 0
+        var k = 0
+        for (v in rows) {
+            if (v.visibility != View.GONE) {
+                v.measure(unspec, unspec)
+                val w = (v as? FlowRow)?.naturalWidth ?: v.measuredWidth
+                if (x + w > avail) break
+                x += w
+            }
+            k++
+        }
+        if (k == dockArea.childCount) return
+        dockArea.removeAllViews()
+        moreArea.removeAllViews()
+        rows.forEachIndexed { i, v -> (if (i < k) dockArea else moreArea).addView(v, android.view.ViewGroup.LayoutParams(-2, -2)) }
+    }
+
+    private fun moreHasLive(): Boolean = List(moreArea.childCount) { moreArea.getChildAt(it) }.any { it.visibility != View.GONE }
+
+    /** 浮层露不露、贴在哪：展开 + 浮层里有东西 + 顶栏显示着；上沿贴顶栏下沿（含状态栏让位） */
+    private fun syncOverlay() {
+        val root = overlayRoot ?: return
+        val on = expanded && moreHasLive() && view.isShown
+        val v = if (on) View.VISIBLE else View.GONE
+        if (extraPanel.visibility != v) extraPanel.visibility = v
+        if (!on) return
+        val rl = IntArray(2).also { root.getLocationInWindow(it) }
+        val bl = IntArray(2).also { view.getLocationInWindow(it) }
+        val top = bl[1] - rl[1] + view.height
+        val lp = extraPanel.layoutParams as? FrameLayout.LayoutParams ?: return
+        if (lp.topMargin != top) {
+            lp.topMargin = top
+            extraPanel.layoutParams = lp
+        }
+    }
+
+    /**
+     * 折叠键露不露 = 一行排不下：展开时浮层里有组；折叠时中间那段要滚动、或有固定组的键收进了 ⋯。
+     * 露出来只会让地方更窄（排不下的仍排不下），藏起来是因为排得下（藏了更排得下），所以不会来回跳。
+     */
+    private fun syncFoldBtn() {
+        val need = if (expanded) moreHasLive()
+        else (iconScroll.width > 0 && dockArea.width > iconScroll.width) || tools.anySpilled()
+        val v = if (need) View.VISIBLE else View.GONE
+        if (foldBtn.visibility != v) foldBtn.visibility = v
+    }
+
+    /** 测试用：折叠键此刻露着没有 */
+    internal fun foldShown(): Boolean = foldBtn.visibility == View.VISIBLE
 
     init {
+        contentRow.addView(pinArea, android.view.ViewGroup.LayoutParams(-2, Ui.dp(a, BAR_H)))
+        contentRow.addView(tail, android.view.ViewGroup.LayoutParams(-2, Ui.dp(a, BAR_H)))
         tail.addView(pinRightArea, LinearLayout.LayoutParams(-2, -1))
+        tail.addView(foldBtn)
         tail.addView(overflowBtn)
+        placeDock()
+        contentRow.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> requestSync() }
         // 页码也是一颗可摆放的工具（默认在右侧固定的「状态」组里，见 ToolLayout.defaults）
         tools.register("pageLabel", a.getString(R.string.tools_page_label), pageLabel)
         view = LinearLayout(a).apply {
@@ -163,7 +366,8 @@ class TopBar(private val a: Activity) {
      */
     internal fun pinAvailWidth(): Int {
         if (contentRow.width <= 0) return 0
-        return max(0, contentRow.width - overflowBtn.width - Ui.dp(a, Ui.TOUCH))
+        val fold = if (foldBtn.visibility == View.VISIBLE) foldBtn.width else 0
+        return max(0, contentRow.width - overflowBtn.width - fold - Ui.dp(a, Ui.TOUCH))
     }
 
     /**
@@ -263,7 +467,7 @@ class TopBar(private val a: Activity) {
         return Ui.dp(a, BAR_H) + 1 + top
     }
 
-    /** 没有 insets 时（模式2 沉浸全屏）的高度 */
+    /** 没有 insets 时（模式2 沉浸全屏）的高度。展开成多行也不变（多出来的行盖在内容上，见 [extraPanel]） */
     fun height(): Int = Ui.dp(a, BAR_H) + 1
 }
 
@@ -272,3 +476,77 @@ fun barFloatMargin(a: Activity): Int = Ui.dp(a, 10)
 
 /** 让 [FrameLayout] 里的浮层避开顶栏，语义比到处写 `Gravity.TOP or …` 清楚 */
 fun FrameLayout.LayoutParams.below(barH: Int) = apply { topMargin = barH }
+
+/**
+ * 顶栏上一组工具 / 整个中间那段用的横排：**给了宽度就折行**（[wrap] 开着时），不给（`UNSPECIFIED`，如放在
+ * `HorizontalScrollView` 里）就排成一行。每行至少 [minLine] 高，子视图在行里竖直居中、按自己的 LayoutParams 定尺寸。
+ * 一个子视图比一整行还宽时单独占一行（它自己是 [FlowRow] 的话会在里面再折）。
+ * [naturalWidth] = 全排成一行要多宽（子视图是 [FlowRow] 的取它自己的 [naturalWidth]），顶栏拿它判断要不要露折叠键。
+ */
+class FlowRow(c: android.content.Context, var minLine: Int = 0) : android.view.ViewGroup(c) {
+    var wrap = false
+    var naturalWidth = 0
+        private set
+
+    private class Line(var h: Int = 0, val views: ArrayList<View> = ArrayList())
+
+    private val lines = ArrayList<Line>()
+
+    private fun childSpec(size: Int, avail: Int): Int = when {
+        size >= 0 -> MeasureSpec.makeMeasureSpec(size, MeasureSpec.EXACTLY)
+        avail in 1 until Int.MAX_VALUE / 2 -> MeasureSpec.makeMeasureSpec(avail, MeasureSpec.AT_MOST)
+        else -> MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED)
+    }
+
+    override fun onMeasure(widthSpec: Int, heightSpec: Int) {
+        val folding = wrap && MeasureSpec.getMode(widthSpec) != MeasureSpec.UNSPECIFIED
+        val avail = if (folding) max(1, MeasureSpec.getSize(widthSpec) - paddingLeft - paddingRight) else Int.MAX_VALUE / 2
+        lines.clear()
+        var line = Line()
+        var x = 0
+        var maxW = 0
+        var natural = 0
+        for (i in 0 until childCount) {
+            val ch = getChildAt(i)
+            if (ch.visibility == View.GONE) continue
+            val lp = ch.layoutParams
+            // 竖直方向：match_parent 也按一行高给（行高是本类定的），其余按 LayoutParams
+            val hs = if (lp.height == LayoutParams.MATCH_PARENT && minLine > 0) {
+                MeasureSpec.makeMeasureSpec(minLine, MeasureSpec.EXACTLY)
+            } else childSpec(lp.height, 0)
+            ch.measure(childSpec(lp.width, if (folding) avail else 0), hs)
+            natural += (ch as? FlowRow)?.naturalWidth ?: ch.measuredWidth
+            if (x > 0 && x + ch.measuredWidth > avail) {
+                lines.add(line); line = Line(); x = 0
+            }
+            line.views.add(ch)
+            line.h = max(line.h, max(minLine, ch.measuredHeight))
+            x += ch.measuredWidth
+            maxW = max(maxW, x)
+        }
+        if (line.views.isNotEmpty() || lines.isEmpty()) {
+            if (line.h == 0) line.h = minLine
+            lines.add(line)
+        }
+        naturalWidth = natural + paddingLeft + paddingRight
+        val w = maxW + paddingLeft + paddingRight
+        val h = lines.sumOf { it.h } + paddingTop + paddingBottom
+        setMeasuredDimension(
+            if (MeasureSpec.getMode(widthSpec) == MeasureSpec.EXACTLY) MeasureSpec.getSize(widthSpec) else resolveSize(w, widthSpec),
+            resolveSize(h, heightSpec),
+        )
+    }
+
+    override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
+        var y = paddingTop
+        for (line in lines) {
+            var x = paddingLeft
+            for (ch in line.views) {
+                val top = y + (line.h - ch.measuredHeight) / 2
+                ch.layout(x, top, x + ch.measuredWidth, top + ch.measuredHeight)
+                x += ch.measuredWidth
+            }
+            y += line.h
+        }
+    }
+}
