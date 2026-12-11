@@ -124,7 +124,7 @@ class PadOverlays(private val density: Float) {
      *
      * 尺寸/位置由 [NoteBubbleGeom] 算好（页宽的比例，三端同一套数），这里只负责画。
      */
-    fun drawNoteBubble(c: Canvas, b: NoteBubbleGeom.Box, text: android.text.StaticLayout) {
+    fun drawNoteBubble(c: Canvas, b: NoteBubbleGeom.Box, text: tech.xvanturing.markdownengine.MdTextBlock) {
         drawBubbleFrame(c, b)
 
         // 正文：Markdown 渲染好的排版（见 NoteBubbleText），裁在内边距以内

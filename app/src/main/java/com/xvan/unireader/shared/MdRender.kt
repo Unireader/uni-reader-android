@@ -2,22 +2,29 @@ package com.xvan.unireader.shared
 
 import android.app.Activity
 import android.content.Context
-import android.graphics.Canvas
-import android.graphics.Paint
-import android.graphics.Typeface
+import android.graphics.Bitmap
 import android.view.View
+import android.view.View.MeasureSpec
 import android.widget.LinearLayout
-import android.widget.TextView
 import com.xvan.unireader.R
 import com.xvan.unireader.shared.anim.AnimBlockView
-import com.xvan.unireader.shared.exercise.MathText
+import tech.xvanturing.markdownengine.MarkdownStaticView
+import tech.xvanturing.markdownengine.MdCustomBlockContext
+import tech.xvanturing.markdownengine.MdCustomBlockProvider
+import tech.xvanturing.markdownengine.MdCustomBlocks
+import tech.xvanturing.markdownengine.MdWikiInfo
+import kotlin.math.ceil
 
 /**
- * Markdown 笔记的**阅读态**排版（两模式共用）：把正文按 [MdDisplay.segments] 切段，逐段摆进 [box]——
- * 文字段走 Markwon + 公式（[MathText.bindNote]），```anim 块画成能逐步播放的演示，单独一行的 `![[图]]` 由宿主给一张图的视图。
+ * Markdown 笔记的**阅读态**（两模式共用）：整篇交给自家引擎 markdown-engine-native 的只读视图（`../docs/ANDROID-MDCORE-PLAN.md` S1，
+ * 2026-12-11 起；原来是按段切开交给 Markwon）。公式、表格（含合并单元格）、callout、`==高亮==` 都由引擎画，和 Mac 一致；
+ * ```anim 块是引擎的自定义块（[AnimBlockView]，跟着文字滚）。
  *
- * 宿主只管两件事：图从哪来（[image]：模式1 读本机附件，模式2 按 Mac 给的 sha 走 `/image?h=`）、
- * 点了链接怎么办（[onLink]：参数是显示用链接，`uniwiki:` / `uniimg:` 前缀见 [MdDisplay]）。
+ * 宿主只管三件事：
+ * - 图从哪来（[image]：参数是正文里写的地址，`![[图.png]]` 就是 `图.png`；模式1 读本机附件，模式2 按 Mac 给的 sha 走 `/image?h=`）。
+ *   一律异步：先空着，拿到后让视图重新要这几张（`reloadImages`，见 [Images]）；
+ * - 点了链接 / 图怎么办（[onLink]：参数照旧是显示用链接，`uniwiki:` / `uniimg:` 前缀见 [MdDisplay]，宿主的跳转代码不用改）；
+ * - `[[…]]` 在不在（[wiki]，null = 都当在；不在的画成灰色）。
  */
 object MdRender {
 
@@ -25,131 +32,93 @@ object MdRender {
         a: Activity,
         box: LinearLayout,
         text: String,
-        image: (target: String) -> View,
+        image: (target: String, done: (Bitmap?) -> Unit) -> Unit,
         onLink: (String) -> Unit,
         emptyText: String = a.getString(R.string.md_empty),
+        wiki: ((String) -> MdWikiInfo)? = null,
     ) {
-        box.removeAllViews()
         if (text.isBlank()) {
+            box.removeAllViews()
             box.addView(Ui.body(a, emptyText), LinearLayout.LayoutParams(-1, -2).apply {
                 topMargin = Ui.dp(a, 16)
             })
             return
         }
-        seen.clear()   // 同样标题的 callout 按出现次序区分（折叠状态的键）
-        for (seg in MdDisplay.segments(text)) {
-            when (seg) {
-                is MdDisplay.Segment.Text -> box.addView(
-                    TextView(a).apply {
-                        textSize = 16f
-                        setTextColor(Ui.onSurface(a))
-                        setLineSpacing(0f, 1.25f)
-                        setTextIsSelectable(false)
-                        MathText.bindNote(this, seg.md) { link -> onLink(link) }
-                    },
-                    LinearLayout.LayoutParams(-1, -2).apply { topMargin = Ui.dp(a, 8) },
-                )
-                // 分步演示：能逐步播放的画布（同 Mac 的 ```anim 块）
-                is MdDisplay.Segment.Anim -> box.addView(
-                    AnimBlockView(a).apply { setSource(seg.source) },
-                    LinearLayout.LayoutParams(-1, -2).apply { topMargin = Ui.dp(a, 12) },
-                )
-                // 图按原像素大小显示、宽过正文栏才缩（小图拉满一栏会糊）
-                is MdDisplay.Segment.Image -> box.addView(image(seg.target), LinearLayout.LayoutParams(-2, -2).apply {
-                    topMargin = Ui.dp(a, 8)
-                })
-                is MdDisplay.Segment.Callout -> box.addView(
-                    callout(a, seg, onLink, occurrence(seg, seen)),
-                    LinearLayout.LayoutParams(-1, -2).apply { topMargin = Ui.dp(a, 10) },
-                )
-            }
+        // 同一个容器里已有引擎视图就复用（同一篇重发时保住引擎与图，只换文字）
+        AnimProvider.probeContext = a.applicationContext
+        val old = box.getChildAt(0) as? MarkdownStaticView
+        val v = old ?: MarkdownStaticView(a)
+        if (old == null) {
+            box.removeAllViews()
+            box.addView(v, LinearLayout.LayoutParams(-1, -2).apply { topMargin = Ui.dp(a, 8) })
+            box.addView(View(a), LinearLayout.LayoutParams(-1, Ui.dp(a, 48)))
+            v.customBlocks = MdCustomBlocks().register("anim", AnimProvider)
         }
-        box.addView(View(a), LinearLayout.LayoutParams(-1, Ui.dp(a, 48)))
+        val imgs = (v.tag as? Images) ?: Images(v).also { v.tag = it }
+        imgs.load = image
+        v.images = { src -> imgs.get(src) }
+        v.onImageClick = { click -> onLink(MdDisplay.IMG_SCHEME + MdDisplay.encode(click.source)); true }
+        v.onLinkClick = { link ->
+            if (link.wiki) onLink(MdDisplay.WIKI_SCHEME + MdDisplay.encode(MdDisplay.linkTarget(link.target)))
+            else onLink(link.target)
+            true
+        }
+        if (v.resolveWiki !== wiki) v.resolveWiki = wiki
+        if (v.markdown != text) v.markdown = text
     }
-
-    // —— callout（`> [!type] 标题`，`../docs/MARKDOWN-NOTES-PLAN.md §23`）——
 
     /**
-     * 可折叠的 callout（`[!type]-` 默认折叠、`[!type]+` 默认展开）这次进程里被点过的：键 = 类型 + 标题 + 同样标题的第几个，
-     * 值 = 折叠着。只是显示状态，不写正文；模式2 跟着 Mac 每次改字重排时不丢。
+     * 一个视图的图：地址 → 解码好的图（null = 拿过、没有）。没拿过的先报「没有」（引擎画一个占位框），后台去拿，
+     * 同一拍里到齐的合并成一次 `reloadImages(这几张)`（引擎 v0.38.0），再要时从这里当场给。
      */
-    private val folds = HashMap<String, Boolean>()
+    private class Images(private val view: MarkdownStaticView) {
+        var load: (String, (Bitmap?) -> Unit) -> Unit = { _, done -> done(null) }
+        private val got = HashMap<String, Bitmap?>()
+        private val pending = HashSet<String>()
+        private val arrived = LinkedHashSet<String>()
 
-    private fun occurrence(seg: MdDisplay.Segment.Callout, seen: HashMap<String, Int>): String {
-        val base = seg.typeText + "|" + seg.title
-        val n = seen.getOrDefault(base, 0)
-        seen[base] = n + 1
-        return "$n|$base"
-    }
-
-    private val seen = HashMap<String, Int>()
-
-    private fun colorRes(name: String): Int = when (name) {
-        "cyan" -> R.color.callout_cyan
-        "green" -> R.color.callout_green
-        "orange" -> R.color.callout_orange
-        "red" -> R.color.callout_red
-        "purple" -> R.color.callout_purple
-        "gray" -> R.color.callout_gray
-        else -> R.color.callout_blue
-    }
-
-    /** 一个 callout：类型色淡底 + 左边类型色竖条（同 Mac），粗体类型色标题；能折叠的点标题收起 / 展开正文。 */
-    private fun callout(a: Activity, seg: MdDisplay.Segment.Callout, onLink: (String) -> Unit, key: String): View {
-        val color = Ui.col(a, colorRes(MdDisplay.Callouts.colorName(seg.typeText)))
-        val boxView = CalloutBox(a, color)
-        val title = seg.title.ifEmpty { MdDisplay.Callouts.defaultTitle(seg.typeText) }
-        val titleView = TextView(a).apply {
-            textSize = 16f
-            setTextColor(color)
-            typeface = Typeface.DEFAULT_BOLD
-            setLineSpacing(0f, 1.2f)
-        }
-        val bodyView = TextView(a).apply {
-            textSize = 16f
-            setTextColor(Ui.onSurface(a))
-            setLineSpacing(0f, 1.25f)
-            setTextIsSelectable(false)
-            visibility = if (seg.body.isBlank()) View.GONE else View.VISIBLE
-        }
-        if (seg.body.isNotBlank()) MathText.bindNote(bodyView, seg.body) { link -> onLink(link) }
-        val foldable = seg.fold != null && seg.body.isNotBlank()
-        fun show() {
-            val collapsed = foldable && (folds[key] ?: (seg.fold == '-'))
-            // 折叠符：系统里展开 / 收起的通用写法（▸ 收着、▾ 展开着）
-            val chevron = if (!foldable) "" else if (collapsed) "▸ " else "▾ "
-            MathText.bindNote(titleView, chevron + "**" + title + "**") { link -> onLink(link) }
-            bodyView.visibility = if (collapsed || seg.body.isBlank()) View.GONE else View.VISIBLE
-        }
-        show()
-        if (foldable) {
-            titleView.setOnClickListener {
-                folds[key] = !(folds[key] ?: (seg.fold == '-'))
-                show()
+        fun get(src: String): Bitmap? {
+            if (got.containsKey(src)) return got[src]
+            if (pending.add(src)) {
+                load(src) { bmp ->
+                    view.post {
+                        pending.remove(src)
+                        got[src] = bmp
+                        if (bmp != null) arrive(src)
+                    }
+                }
             }
+            return null
         }
-        boxView.addView(titleView, LinearLayout.LayoutParams(-1, -2))
-        boxView.addView(bodyView, LinearLayout.LayoutParams(-1, -2).apply { topMargin = Ui.dp(a, 4) })
-        return boxView
+
+        private fun arrive(src: String) {
+            if (arrived.isEmpty()) view.post {
+                val list = arrived.toList()
+                arrived.clear()
+                view.reloadImages(list)
+            }
+            arrived += src
+        }
     }
 
-    /** callout 的框：类型色 10% 的底 + 左边 3dp 的类型色竖条（扁平，不加圆角阴影）。 */
-    private class CalloutBox(c: Context, private val color: Int) : LinearLayout(c) {
-        private val paint = Paint()
-        private val bar = Ui.dpf(c, 3f)
-
-        init {
-            orientation = VERTICAL
-            setWillNotDraw(false)
-            setPadding(Ui.dp(c, 14), Ui.dp(c, 8), Ui.dp(c, 10), Ui.dp(c, 8))
+    /** ```anim：引擎问高度时按这个宽度量一个演示视图（点 = dp）；显示时再建一个真的。 */
+    private object AnimProvider : MdCustomBlockProvider {
+        override fun height(source: String, width: Float): Float {
+            val c = probeContext ?: return 0f
+            val d = c.resources.displayMetrics.density
+            val probe = AnimBlockView(c).apply { setSource(source) }
+            probe.measure(
+                MeasureSpec.makeMeasureSpec(ceil(width * d).toInt().coerceAtLeast(1), MeasureSpec.EXACTLY),
+                MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED),
+            )
+            return probe.measuredHeight / d
         }
 
-        override fun onDraw(canvas: Canvas) {
-            paint.color = (color and 0x00FFFFFF) or (0x1A shl 24)
-            canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), paint)
-            paint.color = color
-            canvas.drawRect(0f, 0f, bar, height.toFloat(), paint)
-            super.onDraw(canvas)
+        override fun createView(context: Context, source: String, width: Float, block: MdCustomBlockContext): View {
+            return AnimBlockView(context).apply { setSource(source) }
         }
+
+        /** 量高度用的 Context（只量不显示，用 applicationContext，不持有 Activity；[into] 里设） */
+        var probeContext: Context? = null
     }
 }

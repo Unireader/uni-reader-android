@@ -187,8 +187,9 @@
   · 模式2 = `pad/RemoteExHost`：题目与作答只在 Mac，操作编成 `exAct` / `exIndex` 发过去，Mac 回 `exDeck`（`../../../docs/PROTOCOL.md §4.9`）。
   平板可以自己开一组（标签栏末尾一个能关的标签，`DocTabsBar.closable`），Mac 不跟着换；Mac 当前标签是习题（`boards.kind = 3`）时跟随显示。
   两边开着同一组时用的是 Mac 上**同一份**进度，作答 / 第几题 / 筛选天然同步。原题图 `GET /exercise.png?id=&w=`。
-  · 题干 / 选项 / 解析的 Markdown + 公式：`shared/exercise/MathText`（Markwon + JLaTeXMath，依赖只在这一个文件；`$…$` 先改写成
-  Markwon 认的 `$$…$$`，见 `normalize`）。**Markwon 默认会给文字挂上点链接的处理、把触摸吃掉**——bind 之后摘掉，否则点选项正文选不中。
+  · 题干 / 选项 / 解析的 Markdown + 公式：自家引擎的只读视图 `MarkdownStaticView`（2026-12-11 起，`../../../docs/ANDROID-MDCORE-PLAN.md` S2；
+  `ExerciseScreen.blocks`）。默认 `selectable = false`：触摸全交给父视图（点选项正文 = 点选），判完由 `ExMarks.setSelectable` 打开；
+  高亮按**源码**位置（同 Mac）交给引擎 `setHighlights`，选中菜单项走 `selectionMenuItems`，完形填空点空号用 `ExMarks.positionAt` 换回源码位置。测试 `ExMarksTest`。
   · 离线镜像：两张表进 `MirrorFp.specs`（向量 #30/#31，v21 加的三列见 #31 改 / #32，v22 笔记列见 #30 改 / #33），`MirrorApply.livingExercises` 挡掉「题已删、作答还要写」的孤儿。
   · **答对自动下一题**（2026-11-02，同 Mac）：练习页底部上一题 / 下一题中间一个开关，本机记住（prefs `exercise` 的 `autoNext`，默认关），两模式共用。
   只认这一轮刚交的那次：交卷时记下那道题，宿主交回的那一份里它判完了才看对错，对了停 0.8 秒再翻（最后一题不翻）；翻走 / 重做 / 切走标签作废。
@@ -243,8 +244,8 @@
   手指点中高亮 → `local/NoteSheets.showHighlight`（换色 / 换画法 / 转批注 / 删除，`PageCanvasView.onFingerTapLate` 排在笔记图钉之后）。
   · 模式1 的笔记编辑器 = `local/NoteSheets.showEditor`（类型 / 标记色 / 画法 / 展开方式）+ 类型管理（`meta.note_types` 整表写回，
   键 `id/name/color_key/icon_name`，新 id 大写）；模式2 仍用 `PadPanels.showNoteEditor`。图钉图标 16 个全在 `NoteTypeIcons`。
-  · 气泡正文 = `shared/NoteBubbleText`（Markwon + 公式画到画布上，两模式共用）：在固定参考字号下排版再整体缩放（宽字比不随缩放变，捏合不重排）。
-  🔴 公式一律在 `MathText` 那**一条**线程上排：Markwon 默认线程池并发，JLaTeXMath 首次静态初始化不是线程安全的，一屏两条公式会抢着初始化、输的回落成源码。
+  · 气泡正文 = `shared/NoteBubbleText`（自家引擎 `MdTextBlock` 直接画到画布上，两模式共用，2026-12-11 起）：在固定参考字号下排版再整体缩放
+  （宽字比不随缩放变，捏合不重排）；超过行数由引擎截断加「…」；公式排版时同步排完。测试 `NoteBubbleTextTest`。
   · 卡片（payload `card`，Mac `NoteCard`）：`NoteBubbleGeom.layout(card=…)`，存的数 × 页宽÷`REF_PAGE_W`(933) 换算，压住图钉就挪开。
   **模式1 能拖（2026-11-10）**：纯函数 `shared/NoteCardDrag`（逐条照 Mac `NoteCardZone` / `NoteCardDrag`，手指的角 / 边命中区比鼠标大：26 / 12dp）；
   手势借拖草稿纸图钉那条路（`LocalCanvasView.fingerPinHit` → `cardDragAt`，过死区才算拖、没过仍是轻点），拖动中只改内存里那条的 `card`，
@@ -269,10 +270,10 @@
   引用源列表 `meta.note_sources` 同日起跟着同步（`MirrorFp.syncedMetaKeys`，两端都改 `MirrorDiff.mergeNoteSources` 按目录合并、照 Mac 的 JSON 写法输出）；
   老缓存第一次同步以服务器为准：没基线不推（`SyncClient.holdBack`）、拉到就采用（`noteSourcesAdoption`）、一次都没拉到就专门拉一遍（`adoptNoteSources`，
   关闭后那一轮推之前 / 开着时 `ServerSync.adoptNoteSourcesWhileOpen`）；拉到它时 `ReaderActivity.onRemoteRows` 重扫笔记。测试 `NoteSourcesSyncTest`。
-- **笔记里的 callout + 引用里的块公式（2026-11-20，`../../../docs/MARKDOWN-NOTES-PLAN.md §23`，两模式）**：阅读态 `MdDisplay.Segment.Callout`（引用第一行 `[!type]`，类型表
-  `MdDisplay.Callouts` 照 Mac 引擎 `QuoteSyntax.swift`）由 `MdRender` 画成类型色淡底 + 竖条 + 粗体标题，`-` / `+` 点标题折叠（只是显示状态，不改正文）；
-  颜色只走资源 `R.color.callout_*`（`values-night` 蓝 / 紫亮一档）。`MathText.normalize` 把 `> $$…$$`（单行 / 多行）拆成带 `>` 的 `$$` 三段、callout 标题行改成粗体
-  （气泡 / 习题只到这一步，不画框）。测试 `MdCalloutTest`。
+- **笔记阅读态（两模式）**：`shared/MdRender` 把整篇交给自家引擎的 `MarkdownStaticView`（2026-12-11 起，`../../../docs/ANDROID-MDCORE-PLAN.md` S1）：
+  callout、引用里的块公式、表格（含合并单元格）、`==高亮==` 都由引擎画、和 Mac 一致；```anim 是引擎的自定义块（`AnimBlockView`）；
+  图一律异步，到了用 `reloadImages`；点链接给宿主的仍是 `uniwiki:` / `uniimg:` 显示用链接（`MdDisplay`）。测试 `MdRenderTest`。
+  Agent 回复同一种视图，流式碎片经 `shared/MdStream` 按 80ms 并流（测试 `MdStreamTest`）。
 - **模式2 显示高亮 / 选区批注底色（2026-11-15）**：Mac 的页图只画 PDF，这一层平板自己画：收 `marks`(0x64，`../../../docs/PROTOCOL.md §4.11`)
   → `PadActivity.onMarks` → `setTextFills`（共用的 `TextFill` / `PadOverlays.drawTextFill`），透明度口径同模式1 读库那段。
   批注带 `noteId`（框选挪动时底色跟着图钉走）；高亮不填 `highlightId`，模式2 点中高亮没有操作面板。

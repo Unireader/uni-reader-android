@@ -2,7 +2,6 @@ package com.xvan.unireader.local.exercise
 
 import com.xvan.unireader.shared.exercise.ExJudge
 import com.xvan.unireader.shared.exercise.ExShown
-import com.xvan.unireader.shared.exercise.MathText
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -12,7 +11,7 @@ import org.junit.Test
 /**
  * 习题纯逻辑（模式1，`../docs/EXERCISE-PLAN.md §10.2`）：与 Mac `spike/exercise-test.swift` 的同名几段逐条对应——
  * 判题、做过的题显示哪一次、范围键与 includes、侧栏的数、章节树与分组、目录查章节；外加本端的一组题进度
- * （[LocalExerciseDeck]，照 Mac `ExerciseDeck`）与公式写法改写（[MathText.normalize]）。
+ * （[LocalExerciseDeck]，照 Mac `ExerciseDeck`）。
  */
 class ExerciseTest {
 
@@ -607,17 +606,6 @@ class ExerciseTest {
         assertFalse(v.hasShown)
         assertEquals(0, v.done)
         assertNull(d.submit("zzz", setOf("A")))             // 不在这一组里的题不收
-    }
-
-    // ---------- 公式写法（Mac 的 `$…$` → Markwon 的 `$$…$$`） ----------
-
-    @Test
-    fun mathNormalize() {
-        assertEquals("设 \$\$f(x)\$\$，则 \$\$f'(1)=\$\$", MathText.normalize("设 \$f(x)\$，则 \$f'(1)=\$"))
-        assertEquals("价格 \\\$5 和 \$\$x\$\$", MathText.normalize("价格 \\\$5 和 \$x\$"))     // 转义的 $ 不算
-        assertEquals("已有 \$\$a+b\$\$ 不动", MathText.normalize("已有 \$\$a+b\$\$ 不动"))
-        assertEquals("\$\$\n\\int_0^1 x\\,dx\n\$\$", MathText.normalize("  \$\$ \\int_0^1 x\\,dx \$\$"))   // 一行的块公式拆三行
-        assertEquals("落单的 \$ 原样", MathText.normalize("落单的 \$ 原样"))
     }
 
     /**

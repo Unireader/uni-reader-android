@@ -11,6 +11,8 @@ import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
+import com.xvan.unireader.shared.MdStream
+import tech.xvanturing.markdownengine.MarkdownStaticView
 import android.widget.TextView
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
@@ -19,7 +21,6 @@ import com.xvan.unireader.local.store.LibAgentContext
 import com.xvan.unireader.local.store.LibAgentMemory
 import com.xvan.unireader.shared.Sheet
 import com.xvan.unireader.shared.Ui
-import com.xvan.unireader.shared.exercise.MathText
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainScope
@@ -919,12 +920,12 @@ class AgentPanel(private val a: Activity, private val host: AgentHost) {
     private fun scrollToEnd() = scroll.post { scroll.fullScroll(View.FOCUS_DOWN) }
 
     /**
-     * 一轮的显示：正文段 / 思考 / 工具调用按到达顺序排下去。流式文字只往当前那段 TextView 里追加
-     * （不重建视图）；一段说完（接着调工具，或整轮结束）才按 Markdown 重画一遍。
+     * 一轮的显示：正文段 / 思考 / 工具调用按到达顺序排下去。正文段是自家引擎的只读视图（`../docs/ANDROID-MDCORE-PLAN.md` S1，
+     * 同 Mac `StaticMarkdownView`）：流式文字只换这一段的文字（不重建视图），经 [MdStream] 并流；一段说完（接着调工具，
+     * 或整轮结束）当场补上最后一截。长按选词、复制由引擎视图自己做；点网址交给系统。
      */
     private inner class TurnView {
-        private var textView: TextView? = null
-        private val textBuf = StringBuilder()
+        private var textStream: MdStream? = null
         private var thinkView: TextView? = null
         private val thinkBuf = StringBuilder()
         private val toolRows = HashMap<String, TextView>()
@@ -937,9 +938,8 @@ class AgentPanel(private val a: Activity, private val host: AgentHost) {
             when (ev) {
                 is AgentEvent.TextDelta -> {
                     endThinking()
-                    val tv = textView ?: newText().also { textView = it }
-                    textBuf.append(ev.text)
-                    tv.text = textBuf
+                    val st = textStream ?: MdStream(newText()).also { textStream = it }
+                    st.append(ev.text)
                     replyAll.append(ev.text)
                 }
                 is AgentEvent.ReasoningDelta -> {
@@ -987,11 +987,9 @@ class AgentPanel(private val a: Activity, private val host: AgentHost) {
         fun finish() { endThinking(); endText() }
 
         private fun endText() {
-            val tv = textView ?: return
-            if (textBuf.isNotBlank()) MathText.bind(tv, textBuf.toString())
-            tv.setTextIsSelectable(true)
-            textView = null
-            textBuf.setLength(0)
+            val st = textStream ?: return
+            st.finish()
+            textStream = null
         }
 
         private fun endThinking() {
@@ -1006,11 +1004,7 @@ class AgentPanel(private val a: Activity, private val host: AgentHost) {
             thinkBuf.setLength(0)
         }
 
-        private fun newText(): TextView = TextView(a).apply {
-            textSize = 15f
-            setTextColor(Ui.onSurface(a))
-            setLineSpacing(0f, 1.15f)
-        }.also { transcript.addView(it, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) }) }
+        private fun newText(): MarkdownStaticView = MarkdownStaticView(a).also { transcript.addView(it, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) }) }
 
         private fun newThinking(): TextView = TextView(a).apply {
             textSize = 13f

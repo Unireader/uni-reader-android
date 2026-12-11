@@ -25,7 +25,8 @@ android {
 
     defaultConfig {
         applicationId = "com.xvan.unireader"
-        minSdk = 26
+        // 31 = 安卓 12：Markdown 引擎画字用的 Canvas.drawGlyphs 从这一版起才有（用户 2026-12-11 定，`../docs/ANDROID-MDCORE-PLAN.md`）
+        minSdk = 31
         targetSdk = 36
         versionCode = 31
         versionName = "0.3.28"
@@ -78,14 +79,9 @@ dependencies {
     // 直接失败（连 kotlin.Unit 都报 incompatible）。2.0.1 是 Kotlin 2.3.21，正好在可读范围内。
     // 要用 2.0.3 就得先把 Kotlin 编译器提到 2.4（换掉 AGP 内置 Kotlin），那是独立一件事。
     implementation("io.legere:pdfiumandroid:2.0.1")
-    // 习题的题干 / 选项 / 解析：Markdown + `$…$` 公式（`../docs/EXERCISE-PLAN.md §10`，用户 2026-10-11 选的「安卓自带控件画」）。
-    // Markwon 把 Markdown 画成 TextView 的 Spannable；ext-latex 经 JLaTeXMath 把公式画成图嵌在行里（传递依赖
-    // ru.noties:jlatexmath-android）；inline-parser 是行内公式的前提；ext-tables 给 GFM 表格（表格不装只显示成
-    // 一行竖线文本）。都是 Java 库，不受上面 Kotlin 元数据版本的限制。
-    implementation("io.noties.markwon:core:4.6.2")
-    implementation("io.noties.markwon:ext-latex:4.6.2")
-    implementation("io.noties.markwon:ext-tables:4.6.2")
-    implementation("io.noties.markwon:inline-parser:4.6.2")
+    // 自家 Markdown 引擎（`../docs/ANDROID-MDCORE-PLAN.md`）：笔记阅读、Agent 回复、习题、批注气泡的 Markdown + 公式都由它排
+    // （2026-12-11 起替换 Markwon + JLaTeXMath）。模块在主仓库 build/mdcore/src，见 settings.gradle.kts。
+    implementation(project(":markdown-engine"))
     // 安卓 Agent（`../docs/ANDROID-AGENT-PLAN.md`，2026-11-15 用户选 Koog）：只取 OpenAI 兼容客户端 + 工具描述，
     // 不要 koog-agents 全家桶（会带进全部厂商客户端）。HTTP 走 Koog 的 OkHttp 适配（与本工程同一个 OkHttp 5.3.2），不引 Ktor 引擎。
     // Koog 1.3.0 是 Kotlin 2.3.10 编的（元数据 2.3），在 AGP 9.2.0 内置的 Kotlin 2.2.0 可读范围内——升 Koog 前先查它的 Kotlin 版本，

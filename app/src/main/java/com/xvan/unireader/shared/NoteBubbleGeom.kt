@@ -11,7 +11,7 @@ import kotlin.math.min
  * 页面版式看起来是一体的。这套比例常数在
  * Mac `Sources/Views/NoteBubbleView.swift`(`NoteBubble`) / web `web/src/lib/render.ts`(`BUB`) /
  * 本文件**各存一份，改一处必须同步另外两处**（同 `InkEdit` / 草稿纸底纹的先例）。
- * 正文各端用各自的排版引擎（Mac Markdown 引擎 / web measureText / 本端 Markwon + StaticLayout，见 [NoteBubbleText]），
+ * 正文各端用各自的排版引擎（Mac Markdown 引擎 / web measureText / 本端自家引擎 MdTextBlock，见 [NoteBubbleText]），
  * 行末断点允许细微差异。
  */
 object NoteBubbleGeom {

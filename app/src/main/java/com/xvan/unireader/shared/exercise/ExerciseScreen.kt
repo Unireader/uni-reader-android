@@ -27,6 +27,8 @@ import android.widget.ScrollView
 import android.widget.TextView
 import com.xvan.unireader.R
 import com.xvan.unireader.shared.Ui
+import tech.xvanturing.markdownengine.MarkdownStaticView
+import tech.xvanturing.markdownengine.MarkdownView
 import java.text.DateFormat
 import java.util.Date
 import kotlin.math.abs
@@ -617,7 +619,7 @@ class ExerciseScreen(private val a: Activity, private val host: ExHost) {
         if (c.passageText != passageShownText) {
             passageShownText = c.passageText
             bindBlocks(passageBlocks, c.passageText, 17f)
-            for (tv in ExMarks.textViews(passageBlocks)) attachBlankTap(tv)
+            attachBlankTap(passageBlocks)
         }
         if (c.passageKey != passageShownKey) {
             passageShownKey = c.passageKey
@@ -626,22 +628,21 @@ class ExerciseScreen(private val a: Activity, private val host: ExHost) {
     }
 
     /** 完形填空：点文章里的空号 `(21)` = 跳到填那一空的题（同一篇文章里）。 */
-    private fun attachBlankTap(tv: TextView) {
+    private fun attachBlankTap(v: MarkdownStaticView) {
         val gd = GestureDetector(a, object : GestureDetector.SimpleOnGestureListener() {
             override fun onDown(e: MotionEvent) = true
             override fun onSingleTapUp(e: MotionEvent): Boolean {
-                val off = tv.getOffsetForPosition(e.x, e.y)
-                val text = tv.text.toString()
-                for (m in BLANK_LABEL.findAll(text)) {
+                val off = ExMarks.positionAt(v, e.x, e.y)
+                for (m in BLANK_LABEL.findAll(v.markdown)) {
                     if (off in m.range.first..m.range.last + 1) { goBlank(m.groupValues[1]); return true }
                 }
                 return false
             }
         })
-        tv.setOnTouchListener { _, ev ->
+        v.setOnTouchListener { _, ev ->
             gd.onTouchEvent(ev)
-            // 不能选中时文字视图自己不接按下，接下来的抬起就收不到：这里接住（滚动照样由外面的 ScrollView 拦走）
-            !tv.isTextSelectable && ev.actionMasked == MotionEvent.ACTION_DOWN
+            // 不能选中时引擎视图不接任何触摸，接下来的抬起就收不到：这里接住按下（滚动照样由外面的 ScrollView 拦走）
+            !v.selectable && ev.actionMasked == MotionEvent.ACTION_DOWN
         }
     }
 
@@ -653,12 +654,12 @@ class ExerciseScreen(private val a: Activity, private val host: ExHost) {
 
     /** 高亮：判完才显示这道题自己的那些、才能选中文字加 / 去掉；完形填空的当前那一空一直标着（同 Mac `refreshHighlights`）。 */
     private fun refreshMarks(c: ExCard) {
-        val markColor = HighlightPlugin.COLOR   // 同 `==高亮==` 那种荧光黄
+        val markColor = ExMarks.MARK_COLOR   // 同 `==高亮==` 那种荧光黄
         val blankColor = (Ui.accent(a) and 0x00FFFFFF) or (0x48 shl 24)
         fun hl(field: String) = if (!c.judged) emptyList() else
             c.marks.filter { it.field == field }.map { ExMarks.Hl(it.text, it.nth, markColor) }
         val canMark = c.judged && host.canMark
-        fun menu(field: String, box: LinearLayout): ((Int, Int) -> List<ExMarks.Item>)? = if (!canMark) null else { st, en ->
+        fun menu(field: String, box: MarkdownStaticView): ((Int, Int) -> List<ExMarks.Item>)? = if (!canMark) null else { st, en ->
             val plain = ExMarks.plain(box)
             val mine = c.marks.filter { it.field == field }
             val hits = mine.filter { m -> ExMarks.locate(m.text, m.nth, plain)?.let { r -> r.first < en && r.last + 1 > st } == true }
@@ -1665,36 +1666,22 @@ class ExerciseScreen(private val a: Activity, private val host: ExHost) {
 
     // ---------- 小件 ----------
 
-    /** 一段 Markdown + 公式 的正文（题干 / 解析 / 选项共用）：围栏代码块单独一个横滑不换行的视图，其余整段一个文字视图。 */
-    private fun blocks(size: Float) = LinearLayout(a).apply { orientation = LinearLayout.VERTICAL }
+    /**
+     * 一段 Markdown + 公式 的正文（题干 / 解析 / 选项共用）：自家引擎的只读视图（`../docs/ANDROID-MDCORE-PLAN.md` S2），
+     * 代码块、宽表格、宽公式由引擎自己横滑。[size] 是正文字号（sp），乘系统字体缩放。默认不能选中、触摸交给父视图
+     * （选项那一行点正文就是点选）；判完能选中的由 [refreshMarks] 打开。
+     */
+    private fun blocks(size: Float) = MarkdownStaticView(a).apply {
+        engine.setTheme(MarkdownView.isNight(a), size * a.resources.configuration.fontScale)
+        selectable = false
+    }
 
     /** 完形填空空号的样子（同 `local/exercise/ExPassage.blankLabel` / Mac `ExercisePassage.blankLabel`）。 */
     private fun blankLabel(key: String) = "(\u202F$key\u202F)"
 
-    private fun bindBlocks(v: LinearLayout, md: String, size: Float) =
-        MathText.bindBlocks(v, md, dp(8), { mathView(size) }, { codeBlockView(size, it) })
-
-    /** 一段代码：等宽 + 不换行 + 横向滚动（代码的列对齐靠不换行保住，比如并排两段进程）；底纹区别于正文。 */
-    private fun codeBlockView(size: Float, code: String) = HorizontalScrollView(a).apply {
-        isHorizontalScrollBarEnabled = true   // 让人知道可以横滑
-        addView(
-            TextView(a).apply {
-                text = code.trim('\n')
-                textSize = size - 2f
-                typeface = Typeface.MONOSPACE
-                setTextColor(Ui.onSurface(a))
-                setHorizontallyScrolling(true)
-                setPadding(dp(12), dp(8), dp(12), dp(8))
-            },
-            FrameLayout.LayoutParams(-2, -2),
-        )
-        background = Ui.round(Ui.container(a), Ui.RADIUS, a)
-    }
-
-    private fun mathView(size: Float) = TextView(a).apply {
-        textSize = size
-        setTextColor(Ui.onSurface(a))
-        setLineSpacing(Ui.dpf(a, 4f), 1f)
+    @Suppress("UNUSED_PARAMETER")
+    private fun bindBlocks(v: MarkdownStaticView, md: String, size: Float) {
+        if (v.markdown != md) v.markdown = md
     }
 
     private fun note() = TextView(a).apply {

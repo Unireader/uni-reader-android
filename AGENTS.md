@@ -32,6 +32,7 @@ UniReader 的安卓端：**一个 App 两种模式**（启动页两个标签页�
 ## 构建与验证
 
 ```bash
+bash ../scripts/build-mdcore.sh --android   # 先在主仓库检出 Markdown 引擎并编 libmdcore.so（版本钉在 MDCORE_TAG；没改动时几秒）
 cd android
 ./gradlew assembleDebug              # 使用项目 Wrapper（Gradle 9.8.0）
 ./gradlew test                       # JVM 单测：WireCodecTest / InkEditTest / ScratchGeomTest
@@ -73,7 +74,10 @@ python3 tools/icons/gen.py --sheet   # 顺带出 tools/icons/sheet.png 对照大
   （127.0.0.1:18791）+ `adb reverse`，地址 / 配对码经插桩参数传进去；顺带跑 Mac ↔ 安卓互通（`spike/android-server-interop.swift`）。
   不经这个脚本跑时这个类自己跳过（没参数）。
 - 装包可以做，**手感/观感一律由用户在真机上测**，别自己截图自证；结论攒进 `../docs/ANDROID-STANDALONE-PLAN.md §11.1`。
-- **native 库只有一个 `app/src/main/jniLibs/arm64-v8a/libunireader_embed.so`（语义搜索算查询向量，llama.cpp，`../docs/SEMANTIC-SYNC-PLAN.md §8.2`）**：
+- **Markdown 引擎 markdown-engine-native**（2026-12-11 起替换 Markwon，`../docs/ANDROID-MDCORE-PLAN.md`）：`settings.gradle.kts` 把主仓库
+  `build/mdcore/src/android/markdown-engine` 当模块 `:markdown-engine` 引用，它的 `libmdcore.so` 由 `../scripts/build-mdcore.sh --android` 编出（不进本仓库）；
+  🔴 别指向 `../../markdown-engine-native` 开发目录；minSdk 因它是 31。缺接口找引擎会话，别在 App 里写绕法。
+- **本仓库自己的 native 库只有一个 `app/src/main/jniLibs/arm64-v8a/libunireader_embed.so`（语义搜索算查询向量，llama.cpp，`../docs/SEMANTIC-SYNC-PLAN.md §8.2`）**：
   预编译、**提交进仓库**，Gradle 不编 native（没有 `externalNativeBuild`，别加）。改了 `native/embed_jni.cpp` 或要换 llama.cpp 提交 →
   在 Mac 上跑 `native/build-embed.sh`（钉提交号在脚本头，源码拉到主仓库 `build/llama-embed-src`；要 NDK 30.0.16248370 + Homebrew cmake / ninja），
   再 `native/check/pad-check.sh`（平板经 USB 接着：app_process 调这个 .so，与 `/data/local/tmp/embed/llama-embedding` 比余弦，要 > 0.9999）。

@@ -6,7 +6,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * 展开气泡的几何（纯计算）。正文高度由宿主排版（真机上是 Markwon + StaticLayout），这里用一个
+ * 展开气泡的几何（纯计算）。正文高度由宿主排版（真机上是自家引擎的 MdTextBlock），这里用一个
  * 「每行 = 字号 × 行高比、要几行给几行」的假排版，断言不依赖真机字体。
  */
 class NoteBubbleGeomTest {

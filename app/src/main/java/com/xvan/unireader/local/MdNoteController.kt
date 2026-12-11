@@ -2,6 +2,7 @@ package com.xvan.unireader.local
 
 import android.app.Activity
 import android.content.Intent
+import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
@@ -26,11 +27,12 @@ import com.xvan.unireader.shared.NoteNode
 import com.xvan.unireader.shared.Sheet
 import com.xvan.unireader.shared.Ui
 import java.io.File
+import tech.xvanturing.markdownengine.MdWikiInfo
 
 /**
  * Markdown 笔记标签页的整页（`../docs/MARKDOWN-NOTES-PLAN.md`，模式1；同 [ExerciseController] 那样铺在 chrome 之下）。
  *
- * - **阅读**：Markwon 渲染（公式同气泡 / 习题），`[[…]]` 可点（按名字解析，见 [MdNotes.Index]）、单独一行的
+ * - **阅读**：自家引擎渲染（[MdRender]，公式同气泡 / 习题），`[[…]]` 可点（按名字解析，见 [MdNotes.Index]）、单独一行的
  *   `![[图]]` 画成图；**编辑**：原文输入框，停手 0.8 秒自动保存、切走 / 退到后台立即保存（同 Mac 三条）。
  * - 🔴 **只有用户在编辑框里改的才写回**（红线 9）；显示用的转换只在内存里。文件已不在就**不保存**
  *   （否则被删 / 被改名的笔记会在旧路径上被凭空建回来，同 Mac `MarkdownDocView.save`）。
@@ -380,30 +382,26 @@ class MdNoteController(private val a: Activity) {
 
     private fun render(text: String) {
         if (current?.let(MdNotes::isMirror) == true) {
-            MdRender.into(a, readBox, text, ::imageView, ::onLink, emptyText = a.getString(R.string.md_empty_readonly))
+            MdRender.into(a, readBox, text, ::loadImage, ::onLink, emptyText = a.getString(R.string.md_empty_readonly), wiki = ::wikiInfo)
         } else {
-            MdRender.into(a, readBox, text, ::imageView, ::onLink)
+            MdRender.into(a, readBox, text, ::loadImage, ::onLink, wiki = ::wikiInfo)
         }
     }
 
-    /** 单独一行的 `![[图]]`：按附件解析，后台解码（找不到就写一行字） */
-    private fun imageView(target: String): View {
+    /** 笔记里的图（`![[图]]` / `![](路径)`）：按附件解析（同 Obsidian：先相对路径、再按文件名全库找），后台解码 */
+    private fun loadImage(target: String, done: (Bitmap?) -> Unit) {
         val dir = ws
-        val rel = index?.file(target)
-        if (dir == null || rel == null) {
-            return Ui.body(a, a.getString(R.string.md_not_found, target))
-        }
-        val iv = ImageView(a).apply {
-            adjustViewBounds = true
-            maxWidth = Ui.dp(a, 760)
-            scaleType = ImageView.ScaleType.FIT_START
-            setOnClickListener { showAttachment(rel) }
-        }
-        Bg.submit("读笔记附件 $rel") {
-            val bmp = ImageAssets.load(MdNotes.file(dir, rel), 2048)
-            a.runOnUiThread { if (bmp != null) iv.setImageBitmap(bmp) }
-        }
-        return iv
+        val rel = index?.let { it.file(target) ?: it.file(MdDisplay.decode(target)) }
+        if (dir == null || rel == null) return done(null)
+        Bg.submit("读笔记附件 $rel") { done(ImageAssets.load(MdNotes.file(dir, rel), 2048)) }
+    }
+
+    /** `[[…]]` 在不在：不在的画成灰色（同 Mac `WorkspaceWikiIndex.wikiInfo`） */
+    private fun wikiInfo(target: String): MdWikiInfo {
+        val idx = index ?: return MdWikiInfo()
+        if (target.contains("#page=")) return MdWikiInfo()   // 书页链接：本端索引只有笔记与附件，不判（点了照旧提示）
+        val t = MdDisplay.linkTarget(target)
+        return MdWikiInfo(exists = idx.note(t) != null || idx.file(t) != null)
     }
 
     private fun onLink(link: String) {

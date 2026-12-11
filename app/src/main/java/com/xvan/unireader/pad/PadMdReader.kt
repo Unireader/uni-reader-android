@@ -76,7 +76,7 @@ class PadMdReader(private val a: Activity) {
         text = m.text
         shas = m.images
         titleView.text = m.title
-        MdRender.into(a, box, m.text, ::imageView, ::onLink, a.getString(R.string.md_empty_readonly))
+        MdRender.into(a, box, m.text, ::loadImage, ::onLink, a.getString(R.string.md_empty_readonly))
         // 重排完再滚：同一篇停在原处，换篇回到顶部
         scroll.post { scroll.scrollTo(0, y) }
     }
@@ -94,17 +94,10 @@ class PadMdReader(private val a: Activity) {
         f.load(sha) { bmp -> a.runOnUiThread { done(bmp) } }
     }
 
-    /** 单独一行的 `![[图]]`：Mac 解析得到的才有 sha，没有就写一行「找不到」 */
-    private fun imageView(target: String): View {
-        val sha = shas[target] ?: return Ui.body(a, a.getString(R.string.md_not_found, target))
-        val iv = ImageView(a).apply {
-            adjustViewBounds = true
-            maxWidth = Ui.dp(a, 760)
-            scaleType = ImageView.ScaleType.FIT_START
-            setOnClickListener { showImage(target, sha) }
-        }
-        load(sha) { bmp -> if (bmp != null) iv.setImageBitmap(bmp) }
-        return iv
+    /** 笔记里的图：Mac 解析得到的才有 sha（按正文里写的地址查），没有就空着 */
+    private fun loadImage(target: String, done: (Bitmap?) -> Unit) {
+        val sha = shas[target] ?: shas[MdDisplay.decode(target)] ?: return done(null)
+        load(sha, done)
     }
 
     private fun onLink(link: String) {
