@@ -63,6 +63,7 @@ import com.xvan.unireader.shared.ReaderDrawer
 import com.xvan.unireader.shared.RefWindow
 import com.xvan.unireader.shared.ScanAlignTable
 import com.xvan.unireader.shared.ScratchCanvas
+import com.xvan.unireader.shared.QuickOpenMatch
 import com.xvan.unireader.shared.Sheet
 import com.xvan.unireader.shared.Stroke
 import com.xvan.unireader.shared.HL_FILL
@@ -3108,26 +3109,83 @@ class ReaderActivity : Activity() {
     }
 
     /**
-     * 「+」：在本工作区里再开一篇。列表就是书库那一份（`allDocuments` 的顺序与 Mac 一致），
-     * 已经开着的标出来、点它就是切过去——用户记不住哪几篇开着，让他点了才发现"原来已经开了"
-     * 比直接切过去更烦。
+     * 「+」/ 工具栏「打开另一篇」：在本工作区里再开一篇。顶上是快速打开的搜索框（[QuickOpenSheet]，同 Mac ⌘P），
+     * 没输入时先列最近打开的几篇，下面是整份列表（书库那一份，`allDocuments` 的顺序与 Mac 一致）。
+     * 已经开着的标出来、点它就是切过去——用户记不住哪几篇开着，让他点了才发现"原来已经开了"比直接切过去更烦。
      */
     private fun showDocPicker() {
         val q = queue ?: return
-        q.submit("读书库列表", { s -> Triple(s.allDocuments(), s.boards(), s.webDocs()) }, { (docs, boards, webs) ->
-            libBoards = boards
-            libWebs = webs
-            renderDocPicker(docs)
+        q.submit("读书库列表", { s -> PickerData(s.allDocuments(), s.boards(), s.webDocs(), s.allMdDocs().associate { it.relPath to it.lastOpenedAt }) }, { d ->
+            libBoards = d.boards
+            libWebs = d.webs
+            renderDocPicker(d)
         })
     }
 
-    private fun renderDocPicker(docs: List<LibDocument>) {
+    private class PickerData(
+        val docs: List<LibDocument>,
+        val boards: List<BoardNote>,
+        val webs: List<com.xvan.unireader.local.store.LibWebDoc>,
+        /** 笔记的上次打开（源内相对路径 → ISO 时间） */
+        val mdOpened: Map<String, String>,
+    )
+
+    /** 快速打开能搜到的全部：PDF、笔记、画板、网页、习题各组（同 Mac `QuickOpenItem.all`）。 */
+    private fun quickOpenEntries(d: PickerData): List<QuickOpenSheet.Entry> {
+        val open = tabs.map { it.docId }.toSet()
+        val out = ArrayList<QuickOpenSheet.Entry>()
+        for (doc in d.docs) {
+            out += QuickOpenSheet.Entry(
+                QuickOpenMatch.Kind.PDF, doc.title, listOf("PDF", doc.group).filter { it.isNotEmpty() }.joinToString(" · "),
+                R.drawable.ic_doc, doc.id in open, doc.lastOpenedAt, context = doc.group,
+            ) { openDoc(doc.id) }
+        }
+        for (n in md.nodes(tabs.filter { it.isMarkdown }.map { TabSet.mdRelOf(it.docId) }.toSet())) {
+            if (n.isFolder) continue
+            val mirror = md.mirrors.firstOrNull { n.path.startsWith(it.prefix) }
+            val folder = (mirror?.let { n.path.removePrefix(it.prefix) } ?: n.path).substringBeforeLast('/', "")
+            val place = listOfNotNull(mirror?.name, folder.ifEmpty { null }).joinToString(" / ")
+            out += QuickOpenSheet.Entry(
+                QuickOpenMatch.Kind.MARKDOWN, n.title,
+                listOf(getString(R.string.qo_md_detail), place).filter { it.isNotEmpty() }.joinToString(" · "),
+                R.drawable.ic_note, n.open, d.mdOpened[n.path], context = folder,
+            ) { openDoc(TabSet.mdKey(n.path)) }
+        }
+        for (b in d.boards) {
+            out += QuickOpenSheet.Entry(
+                QuickOpenMatch.Kind.BOARD, board.displayName(b), getString(R.string.qo_board_detail),
+                R.drawable.ic_scratch, TabSet.boardKey(b.id) in open, b.lastOpenedAt,
+            ) { openDoc(TabSet.boardKey(b.id)) }
+        }
+        for (w in d.webs) {
+            out += QuickOpenSheet.Entry(
+                QuickOpenMatch.Kind.WEB, w.title.ifEmpty { getString(R.string.web_page) },
+                listOf(getString(R.string.web_page), w.groupName).filter { it.isNotEmpty() }.joinToString(" · "),
+                R.drawable.ic_globe, TabSet.webKey(w.id) in open, w.lastOpenedAt, context = w.groupName,
+            ) { openDoc(TabSet.webKey(w.id)) }
+        }
+        val openEx = tabs.filter { it.isExercise }.map { TabSet.exerciseKeyOf(it.docId) }.toSet()
+        for (g in exercise.quickOpenGroups()) {
+            out += QuickOpenSheet.Entry(
+                QuickOpenMatch.Kind.EXERCISE_GROUP, g.title, getString(R.string.qo_ex_detail, g.count),
+                R.drawable.ic_exercise, g.key in openEx, null, context = g.context, matchName = g.matchName,
+            ) { openExercises(g.key, newTab = false) }
+        }
+        return out
+    }
+
+    private fun renderDocPicker(d: PickerData) {
+        val docs = d.docs
         libTitles = docs.associate { it.id to it.title }
-        val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        var dlg: AlertDialog? = null
-        val sheet = Sheet(this).title("打开文档")
+        QuickOpenSheet(this).show(getString(R.string.qo_title), quickOpenEntries(d)) { list, dismiss ->
+            fillDocPickerBrowse(list, docs, dismiss)
+        }
+    }
+
+    /** 快速打开没输入时下面那份整列表：文档、画板、网页、笔记（按目录折叠），各组末尾是新建 / 导入。 */
+    private fun fillDocPickerBrowse(list: LinearLayout, docs: List<LibDocument>, dismiss: () -> Unit) {
         if (docs.isEmpty()) {
-            sheet.subtitle("这个工作区还没有文档——用下面的「添加 PDF…」加进来。")
+            list.addView(Ui.body(this, "这个工作区还没有文档——用下面的「添加 PDF…」加进来。").apply { setPadding(0, 0, 0, dp(8)) })
         }
         for (d in docs) {
             val opened = tabs.any { it.docId == d.id }
@@ -3135,7 +3193,7 @@ class ReaderActivity : Activity() {
             val started = d.readPage > 0 || d.readFrac > 0
             list.addView(
                 Ui.row(this) {
-                    dlg?.dismiss()
+                    dismiss()
                     openDoc(d.id)
                 }.apply {
                     addView(
@@ -3162,7 +3220,7 @@ class ReaderActivity : Activity() {
             val opened = tabs.any { it.docId == TabSet.boardKey(b.id) }
             list.addView(
                 Ui.row(this) {
-                    dlg?.dismiss()
+                    dismiss()
                     openDoc(TabSet.boardKey(b.id))
                 }.apply {
                     addView(
@@ -3175,7 +3233,7 @@ class ReaderActivity : Activity() {
         }
         list.addView(
             PadPanels.iconRow(this, R.drawable.ic_plus, getString(R.string.board_new)) {
-                dlg?.dismiss()
+                dismiss()
                 createBoard()
             },
         )
@@ -3185,7 +3243,7 @@ class ReaderActivity : Activity() {
             val opened = tabs.any { it.docId == TabSet.webKey(w.id) }
             list.addView(
                 Ui.row(this) {
-                    dlg?.dismiss()
+                    dismiss()
                     openDoc(TabSet.webKey(w.id))
                 }.apply {
                     addView(
@@ -3198,7 +3256,7 @@ class ReaderActivity : Activity() {
         }
         list.addView(
             PadPanels.iconRow(this, R.drawable.ic_plus, getString(R.string.web_import)) {
-                dlg?.dismiss()
+                dismiss()
                 importWebFolder()
             },
         )
@@ -3207,10 +3265,10 @@ class ReaderActivity : Activity() {
             list.addView(Ui.groupTitle(this, getString(R.string.md_group)))
             val notesBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
             list.addView(notesBox)
-            fillPickerNotes(notesBox) { dlg?.dismiss() }
+            fillPickerNotes(notesBox) { dismiss() }
             list.addView(
                 PadPanels.iconRow(this, R.drawable.ic_plus, getString(R.string.md_new)) {
-                    dlg?.dismiss()
+                    dismiss()
                     newMdNote()
                 },
             )
@@ -3220,14 +3278,11 @@ class ReaderActivity : Activity() {
             list.addView(Ui.divider(this))
             list.addView(
                 PadPanels.iconRow(this, R.drawable.ic_plus, getString(R.string.lib_add_pdf)) {
-                    dlg?.dismiss()
+                    dismiss()
                     wsActions.addPdf()
                 },
             )
         }
-        sheet.content(list)
-        sheet.action("取消")
-        dlg = sheet.show()
     }
 
     /**

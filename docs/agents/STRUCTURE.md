@@ -398,6 +398,13 @@
   · 标签栏窄屏排法 `[📁⌄] │ [当前那篇] [N] +`（`DocTabsBar.compact`，按条宽 `onSizeChanged` 切），点开 `shared/TabOverview` 卡片总览；
   宿主给 `TabInfo`（图标 + 小字）、`thumbOf`、`beforeOverview`（模式1 `captureThumb` 用 `PixelCopy` 截顶栏以下），返回键先 `tabsBar.closeOverview()`。
   · 抽屉「书库」二级页签 `libSub`（文档 / 画板 / 笔记 / 网页，只列宿主设过的几类）；`pageKind` 的 `KIND_BOARD / NOTE / WEB` 让抽屉直接停对应那类。
+- **快速打开（2026-12-14，`../../../docs/QUICK-OPEN-PLAN.md §10`，同 Mac ⌘P）**：「打开文档」弹层（工具栏「打开另一篇」、标签栏「+」）
+  = `local/QuickOpenSheet`：顶上搜索框（`Sheet.header`，不随列表滚）；没输入列「最近打开」5 条（文件按库里 `last_opened_at`；笔记是 `md_doc`，
+  `MdNoteController.open` 记）+ 原来的整份列表（`ReaderActivity.fillDocPickerBrowse`）；输入了 = 分组结果（最佳匹配 / PDF / 笔记 / 画板 / 网页 / 习题，
+  每组 5 条、「显示全部」展开，输入法「前往」= 打开第一条）。条目由 `ReaderActivity.quickOpenEntries` 给，习题各组 `ExerciseController.quickOpenGroups`
+  （章节那一级只比章节名、书名只缩小范围，同 Mac）。匹配 `shared/QuickOpenMatch`（与 Mac 同款，见 PITFALLS「同款算法」），拼音 `shared/Pinyin`
+  （系统 ICU「Han-Latin」，逐字转、进程内缓存；第一次加载转写表要几百毫秒，所以规整在后台做）。
+  还没接：目录项、单道题、正文命中（Mac 有）。
 - **检查更新（2026-12-01，用户定「只给跳转、用户自己下载安装」）** 全在 `update/`：`UpdateCheck`（纯函数，JVM 单测 `UpdateCheckTest`：
   附件名 `UniReader-android-<版本>.apk` 取版本、点分数字逐段比较、release 说明挑中文 / 英文那段——先认 `<!-- lang:zh/en -->` 标记，再认「中文 / English」标题行，
   再按空行分段看有没有汉字，都不行整段显示；24 小时节流判定）+ `UpdateChecker`（OkHttp 匿名 `GET api.github.com/repos/Unireader/uni-reader-android/releases/latest`，

@@ -126,6 +126,33 @@ class ExerciseController(private val a: Activity) : ExHost {
             ExGroupNode.build(summary, docs, ::scopeTitle, a.getString(R.string.ex_no_chapter), a.getString(R.string.ex_no_group)).map { it.withDone(doneSummary) },
         ).map { (n, depth) -> ExGroup(n.scope.key, n.title, n.count, depth, n.done) }
 
+    /**
+     * 快速打开里的习题各组（同 Mac `QuickOpenItem.all` 那段，`../docs/QUICK-OPEN-PLAN.md §10`）：显示范围全称；
+     * 章节那一级只比章节名，书名、上级章节只用来缩小范围（[QuickGroup.context]），单打书名不会把每一章都列出来。
+     * 全部那份清单底下的分组行（不关联 PDF 的题）标题就是分组名，照常比标题。
+     */
+    class QuickGroup(val key: String, val title: String, val count: Int, val matchName: String?, val context: String)
+
+    fun quickOpenGroups(): List<QuickGroup> =
+        ExGroupNode.flatten(
+            ExGroupNode.build(summary, docs, ::scopeTitle, a.getString(R.string.ex_no_chapter), a.getString(R.string.ex_no_group)),
+        ).map { (n, _) ->
+            val sc = n.scope
+            val chapter: Pair<ExScope, List<String>>? = when (sc) {
+                is ExScope.Chapter -> if (sc.isLoose) null else ExScope.Document(sc.id) to sc.path
+                is ExScope.WrongChapter -> ExScope.WrongDocument(sc.id) to sc.path
+                is ExScope.StarredChapter -> ExScope.StarredDocument(sc.id) to sc.path
+                else -> null
+            }
+            val title = scopeTitle(sc)
+            if (chapter == null || chapter.second.isEmpty()) {
+                QuickGroup(sc.key, title, n.count, null, "")
+            } else {
+                val (book, path) = chapter
+                QuickGroup(sc.key, title, n.count, path.last(), (listOf(scopeTitle(book)) + path.dropLast(1)).joinToString(" "))
+            }
+        }
+
     /** 范围名（同 Mac `exerciseScopeTitle`）：标签栏、习题页顶上都用它。 */
     fun scopeTitle(sc: ExScope): String = when (sc) {
         ExScope.All -> a.getString(R.string.ex_all)

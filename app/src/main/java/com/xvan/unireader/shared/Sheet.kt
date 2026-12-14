@@ -49,6 +49,12 @@ class Sheet(private val a: Activity) {
         setPadding(0, Ui.dp(a, 6), 0, 0)
     }
 
+    /** 标题下、滚动区上的固定一块（搜索框之类：主体滚动时它不动）；没设 = 不占位 */
+    private val headerBox = LinearLayout(a).apply {
+        orientation = LinearLayout.VERTICAL
+        visibility = View.GONE
+    }
+
     /** 主体容器。动态刷新的弹层（目录浏览器）直接往这里塞/清 */
     val body = LinearLayout(a).apply { orientation = LinearLayout.VERTICAL }
 
@@ -98,6 +104,15 @@ class Sheet(private val a: Activity) {
         )
     }
 
+    /** 放进标题下的固定一块（不随主体滚动） */
+    fun header(v: View) = apply {
+        headerBox.addView(v, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        headerBox.visibility = View.VISIBLE
+    }
+
+    /** 主体的滚动区（换了内容要回到顶上时用） */
+    val scroller: ScrollView get() = scroll
+
     fun cancelable(b: Boolean) = apply { cancelable = b }
 
     /**
@@ -128,7 +143,8 @@ class Sheet(private val a: Activity) {
             setPadding(p, p, p, Ui.dp(a, 14))
             addView(titleView)
             addView(subtitleView)
-            addView(scroll, LinearLayout.LayoutParams(-1, -2).apply { topMargin = Ui.dp(a, 14) })
+            addView(headerBox, LinearLayout.LayoutParams(-1, -2).apply { topMargin = Ui.dp(a, 14) })
+            addView(scroll, LinearLayout.LayoutParams(-1, -2).apply { topMargin = Ui.dp(a, if (headerBox.visibility == View.VISIBLE) 8 else 14) })
             if (actions.childCount > 0) addView(actions)
         }
         val d = AlertDialog.Builder(a)

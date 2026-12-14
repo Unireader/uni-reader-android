@@ -46,7 +46,11 @@
   ——差一个字节服务器就解不出推上去的行；判定差一条，同一行两端互相覆盖；
   `pad/MacDiscovery.fingerprint`（配对码指纹，局域网发现 TXT `tk`）↔ Mac `Pairing.fingerprint`，
   本端 `MacDiscoveryTest.fingerprintVectors` ↔ `../../../spike/pairing-fp-test.swift` 同两条向量
-  ——差一点，连过的 Mac 在发现列表里就永远显示「配对码已重置」。
+  ——差一点，连过的 Mac 在发现列表里就永远显示「配对码已重置」；
+  `shared/QuickOpenMatch.kt`（**快速打开的匹配与分组**：规整、拆块、数字边界、拼音、`kind:` / `name:`、分组与最佳匹配）↔ Mac
+  `Packages/UniReaderKit/Sources/UniCore/Search/QuickOpenMatch.swift`，向量 `../../../spike/quick-open-vectors.txt`（Mac 模块测试
+  `QuickOpenVectorsTests` 生成，本端 `QuickOpenMatchTest` 逐行比；拼音那两列由插桩测试 `QuickOpenPinyinTest` 比）
+  ——「一」「十」这类汉字 Swift 算数字（`isNumber`），本端照抄了那 99 个字的表（`HAN_NUMERIC`），别换成 `Character.isDigit`。
   改完三端测试一起跑（安卓 `WireCodecTest` 的向量与 Mac/web 的跨端向量同源）。
 - **草稿纸画布坐标系 = 逻辑点（dp），原点＝创建点、可负无界**；橡皮半径按 `eraserRefWidth = 800`
   从页宽归一化折算，**三端必须同一个数**（`../../../docs/archive/SCRATCHPAD-ANDROID-HANDOFF.md §1`）。

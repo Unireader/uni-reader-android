@@ -283,6 +283,8 @@ class MdNoteController(private val a: Activity) {
         if (editor.editable == readOnly) editor.editable = !readOnly
         marks.reset()   // 可能刚在习题页做了题：链接前的状态重查
         if (keepLocal) return
+        // 「上次打开」（快速打开的「最近打开」按它排，同 Mac `updateMarkdownLastOpened`）；镜像里的笔记没有库里那行
+        if (!readOnly) queue?.submit("记笔记打开时间 $rel") { s -> runCatching { s.mdDocOpened(rel) } }
         Bg.submit("读笔记 $rel") {
             val f = MdNotes.file(dir, rel)
             val text = runCatching { f.readText(Charsets.UTF_8) }.getOrNull()

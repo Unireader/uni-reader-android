@@ -792,4 +792,16 @@
     <string name="ex_progress_wrong">Wrong</string>
     <string name="ex_progress_ungraded">Not graded yet</string>
     <string name="ex_link_missing">This exercise is no longer in the workspace</string>
+    <!-- 快速打开（QUICK-OPEN-PLAN §10） -->
+    <string name="qo_title">Open</string>
+    <string name="qo_hint">Search files and exercises</string>
+    <string name="qo_recent">Recently Opened</string>
+    <string name="qo_top">Top Hit</string>
+    <string name="qo_pdf">PDF</string>
+    <string name="qo_none">No matches</string>
+    <string name="qo_loading">Searching…</string>
+    <string name="qo_more">Show all (%1$d)</string>
+    <string name="qo_md_detail">Note</string>
+    <string name="qo_board_detail">Board</string>
+    <string name="qo_ex_detail">Exercises · %1$d questions</string>
 </resources>

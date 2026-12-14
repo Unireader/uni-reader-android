@@ -787,4 +787,16 @@
     <string name="ex_progress_wrong">做错了</string>
     <string name="ex_progress_ungraded">待判</string>
     <string name="ex_link_missing">这道题已不在工作区里</string>
+    <!-- 快速打开（QUICK-OPEN-PLAN §10） -->
+    <string name="qo_title">打开</string>
+    <string name="qo_hint">搜索文件和习题</string>
+    <string name="qo_recent">最近打开</string>
+    <string name="qo_top">最佳匹配</string>
+    <string name="qo_pdf">PDF</string>
+    <string name="qo_none">没有找到</string>
+    <string name="qo_loading">正在搜索…</string>
+    <string name="qo_more">显示全部（%1$d）</string>
+    <string name="qo_md_detail">笔记</string>
+    <string name="qo_board_detail">画板</string>
+    <string name="qo_ex_detail">习题 · 共 %1$d 题</string>
 </resources>

@@ -98,7 +98,7 @@ python3 tools/icons/gen.py --sheet   # 顺带出 tools/icons/sheet.png 对照大
   任何一端改结构，另一端同一次一起改、DDL 逐字相同、版本号同步（当前 `Schema.VERSION = 29`）。
 - 🔴 **新建任何行的 id 一律大写 UUID**（Mac 按大写 `uuidString` 认）。
 - 🔴 **同款算法多份实现，改一边必须同步其余端**（`InkEdit` / `WireCodec` / `NoteBubbleGeom` / `CanvasMargin` / `TocMerge` /
-  `MirrorFp` / 划字三件套 / `ScanAlign` / `Exercise` / `SyncWire` / 配对指纹…，各有跨端向量测试）——全表在 `docs/agents/STRUCTURE.md` 末节。
+  `MirrorFp` / 划字三件套 / `ScanAlign` / `Exercise` / `SyncWire` / 配对指纹 / `QuickOpenMatch`…，各有跨端向量测试）——全表在 `docs/agents/PITFALLS.md` 开头。
 - **模式1 是独立产品、追平 Mac**（用户定）；模式2 是连 Mac 的输入板 / 第二屏。装包可以，手感 / 观感一律用户在真机测。
 - UI 是**经典 View、零 Compose**；`res/drawable/ic_*.xml` 全是 `tools/icons/gen.py` 生成物，**不许手改 XML**。
 - 目录地图：`shared/`（两模式共用）· `local/`（模式1：`store` / `mirror` / `server` / `agent` / `search` / `web` / `schedule` …）· `pad/`（模式2）· `tools/icons/`。
