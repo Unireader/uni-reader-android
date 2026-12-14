@@ -1981,7 +1981,7 @@ open class PageCanvasView @JvmOverloads constructor(
             pw(), pos[0], pos[1], noteMarkerRadius(),
             contentLeft(), top, contentLeft() + pw(), top + dispH[page],
             NoteBubbleGeom.sticky(n, noteExpanded), card,
-        ) { cw, fs, lines -> NoteBubbleText.height(context, n.text, cw, fs, lines) }
+        ) { cw, fs, lines -> NoteBubbleText.height(context, n.text, cw, fs, lines, hide = true) }
     }
 
     protected fun drawNoteBubbles(canvas: Canvas, sel: LassoSelection?) {
@@ -1990,7 +1990,7 @@ open class PageCanvasView @JvmOverloads constructor(
         for (i in notes.indices) {
             val b = noteBubbleBox(i, sel) ?: continue
             if (b.y > height || b.y + b.h < barH) continue
-            overlays.drawNoteBubble(canvas, b, NoteBubbleText.layout(context, notes[i].text, b.contentW, b.fs, b.maxLines))
+            overlays.drawNoteBubble(canvas, b, NoteBubbleText.layout(context, notes[i].text, b.contentW, b.fs, b.maxLines, hide = true))
         }
     }
 
@@ -2006,6 +2006,26 @@ open class PageCanvasView @JvmOverloads constructor(
             if (abs(x - pos[0]) <= hot && abs(y - pos[1]) <= hot) return notes[i]
         }
         return null
+    }
+
+    /**
+     * 点在展开的气泡正文上、正好是遮住内容（`||答案||` / `> [!hide]`）的小眼睛：显示 / 遮住它（2026-12-14 用户定遮住内容所有地方一直打开，
+     * 同 Mac 气泡）。原点与 `PadOverlays.drawNoteBubble` 画正文的地方一致（气泡左上 + 内边距）。
+     */
+    private fun noteEyeTap(x: Float, y: Float): Boolean {
+        if (notes.isEmpty()) return false
+        val sel = if (lassoCommitted && !lassoSyncNotes) lassoSelection else null
+        for (i in notes.indices.reversed()) {
+            val b = noteBubbleBox(i, sel) ?: continue
+            if (x < b.x || x > b.x + b.w || y < b.y || y > b.y + b.h) continue
+            val block = NoteBubbleText.layout(context, notes[i].text, b.contentW, b.fs, b.maxLines, hide = true)
+            if (NoteBubbleText.tap(block, x - (b.x + b.pad), y - (b.y + b.pad), b.fs)) {
+                invalidate()
+                return true
+            }
+            return false   // 点在最上面那个气泡里、不是眼睛：别再往下认被盖住的气泡
+        }
+        return false
     }
 
     /** 展开气泡右上角铅笔命中 → 那条笔记：点它进编辑器 */
@@ -2030,6 +2050,7 @@ open class PageCanvasView @JvmOverloads constructor(
             onOpenNoteEditor(edit.id, edit.page.toInt(), edit.nx, edit.ny, edit.text, false, edit.display)
             return true
         }
+        if (noteEyeTap(x, y)) return true
         val n = noteMarkerHit(x, y) ?: return false
         if (n.text.isEmpty()) return false     // 空正文没有可展开的东西
         if (!noteExpanded.remove(n.id)) noteExpanded.add(n.id)

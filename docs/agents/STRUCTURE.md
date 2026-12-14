@@ -278,7 +278,8 @@
   callout、引用里的块公式、表格（含合并单元格）、`==高亮==` 都由引擎画、和 Mac 一致；```anim 是引擎的自定义块（`AnimBlockView`）；
   图一律异步，到了用 `reloadImages`；点链接给宿主的仍是 `uniwiki:` / `uniimg:` 显示用链接（`MdDisplay`）。测试 `MdRenderTest`。
   这套配置（图、点链接、`[[…]]`、anim 块、遮住的内容）在 `MdRender.wire`，笔记编辑区也用它。遮住的内容（`hideContent`）只读视图、习题、Agent 回复、笔记都开着；
-  页面上的批注气泡（`MdTextBlock`）没开：它点不了，遮住就再也看不到（`../../../docs/TODO.md`）。
+  页面上的文字批注气泡也开（引擎 v0.47.0 `MdTextBlock.tap`：`NoteBubbleText.layout(hide = true)` / `tap`，点在气泡正文上先认小眼睛，`PageCanvasView.noteEyeTap`；
+  测试 `NoteBubbleTextTest.hiddenContentOpensWithATapOnTheEye`）；图片说明的气泡不开（照原文显示）。
   Agent 回复同一种视图，流式碎片经 `shared/MdStream` 按 80ms 并流（测试 `MdStreamTest`）。
 - **模式2 显示高亮 / 选区批注底色（2026-11-15）**：Mac 的页图只画 PDF，这一层平板自己画：收 `marks`(0x64，`../../../docs/PROTOCOL.md §4.11`)
   → `PadActivity.onMarks` → `setTextFills`（共用的 `TextFill` / `PadOverlays.drawTextFill`），透明度口径同模式1 读库那段。

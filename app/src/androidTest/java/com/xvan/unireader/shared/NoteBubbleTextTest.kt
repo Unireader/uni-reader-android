@@ -28,6 +28,42 @@ class NoteBubbleTextTest {
 
     private val long = (1..40).joinToString("") { "第 $it 句话，用来把气泡撑到很多行。" }
 
+    /**
+     * 遮住的内容（`> [!hide]`，2026-12-14 用户定所有地方一直打开；引擎 v0.47.0 `MdTextBlock.tap`）：气泡里遮住时矮，
+     * 点到小眼睛展开、变高、通知重画，再点一次收回；不开遮住的块（图片说明）照原文排。
+     */
+    @Test
+    fun hiddenContentOpensWithATapOnTheEye() {
+        val text = "> [!hide] 答案\n" + (1..6).joinToString("\n") { "> 第 $it 行答案" }
+        val fs = 20f
+        val b = NoteBubbleText.layout(ctx, text, 300f, fs, 0, hide = true)
+        val plain = NoteBubbleText.layout(ctx, text, 300f, fs, 0)
+        val hidden = b.height
+        assertTrue("遮住时只剩标题行：$hidden vs 不遮 ${plain.height}", hidden * 2 < plain.height)
+        var changes = 0
+        val old = b.onChange
+        b.onChange = { changes++; old?.invoke() }
+        // 在正文范围里逐点找小眼睛（屏上 px，原点 = 正文左上角，同画的地方）
+        val hPx = hidden * fs / NoteBubbleText.REF_FS
+        var at: Pair<Float, Float>? = null
+        var y = 1f
+        while (at == null && y < hPx) {
+            var x = 1f
+            while (x < 300f) {
+                if (NoteBubbleText.tap(b, x, y, fs)) { at = x to y; break }
+                x += 3f
+            }
+            y += 3f
+        }
+        val (ex, ey) = at ?: throw AssertionError("正文里没找到能点开的小眼睛")
+        assertTrue("点开：变高 $hidden → ${b.height}", b.height > hidden * 2)
+        assertTrue("点开时通知重画", changes >= 1)
+        assertTrue("再点一次", NoteBubbleText.tap(b, ex, ey, fs))
+        assertEquals("收回去", hidden, b.height, 0.5f)
+        assertFalse("点在别处不算", NoteBubbleText.tap(b, 299f, hPx - 1f, fs))
+        b.onChange = old
+    }
+
     @Test
     fun pinchReusesTheSameLayoutAndHeightScales() {
         val a = NoteBubbleText.layout(ctx, "缩放用例 **粗体** 与 \$x^2\$", 200f, 20f, 10)

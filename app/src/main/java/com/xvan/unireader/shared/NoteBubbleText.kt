@@ -43,19 +43,20 @@ object NoteBubbleText {
     /** 画气泡的画布登记一下：块的高度 / 画面变了（图晚到）时叫它重画 */
     fun register(v: View) { views[v] = Unit }
 
-    private fun key(text: String, refW: Int, maxLines: Int) = "$refW|$maxLines|$text"
+    private fun key(text: String, refW: Int, maxLines: Int, hide: Boolean) = "$refW|$maxLines|${if (hide) 1 else 0}|$text"
 
     /**
      * 按参考字号排好的块（[contentW] / [fs] 是屏上的排版宽与字号）。气泡底色是固定的浅纸色，不跟深浅色走，
      * 所以一律用引擎的浅色主题 + 固定的深灰正文；标题用小尺度（[MdLook.compact]，同 Mac 气泡）。
      */
     @Suppress("UNUSED_PARAMETER")
-    fun layout(ctx: Context, text: String, contentW: Float, fs: Float, maxLines: Int): MdTextBlock {
+    fun layout(ctx: Context, text: String, contentW: Float, fs: Float, maxLines: Int, hide: Boolean = false): MdTextBlock {
         val refW = (contentW / fs * REF_FS).roundToInt().coerceAtLeast(1)
-        return cache.getOrPut(key(text, refW, maxLines)) {
+        return cache.getOrPut(key(text, refW, maxLines, hide)) {
             MdTextBlock(refW.toFloat(), REF_FS, maxLines, dark = false).apply {
                 MdLook.compact(engine)
                 engine.setThemeColor(MdThemeColor.TEXT, TEXT_COLOR)
+                hideContent = hide
                 markdown = text
                 onChange = { main.post { for (v in views.keys) v.invalidate() } }
             }
@@ -63,8 +64,17 @@ object NoteBubbleText {
     }
 
     /** 排完占多高（屏上 px） */
-    fun height(ctx: Context, text: String, contentW: Float, fs: Float, maxLines: Int): Float =
-        layout(ctx, text, contentW, fs, maxLines).height * fs / REF_FS
+    fun height(ctx: Context, text: String, contentW: Float, fs: Float, maxLines: Int, hide: Boolean = false): Float =
+        layout(ctx, text, contentW, fs, maxLines, hide).height * fs / REF_FS
+
+    /**
+     * 点在气泡正文上：点到遮住内容的小眼睛就显示 / 遮住（引擎 v0.47.0 `MdTextBlock.tap`，块自己 `onChange` 叫画布重画，
+     * 高度下一次画时按新的算），返回 true；没点到返回 false。[x] / [y] 是相对正文左上角的屏上 px（同 [draw] 的原点）。
+     */
+    fun tap(b: MdTextBlock, x: Float, y: Float, fs: Float): Boolean {
+        val s = fs / REF_FS
+        return b.tap(x / s, y / s)
+    }
 
     /** 把正文画到 (x, y)（屏上 px，正文左上角），超出 [clipH] 的部分裁掉 */
     fun draw(c: Canvas, b: MdTextBlock, x: Float, y: Float, fs: Float, clipH: Float) {
