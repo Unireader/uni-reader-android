@@ -1008,6 +1008,7 @@ class AgentPanel(private val a: Activity, private val host: AgentHost) {
         private fun newText(): MarkdownStaticView = MarkdownStaticView(a).apply {
             MdLook.compact(engine)
             MdLook.system(engine, a)
+            hideContent = true   // 遮住的内容，同笔记（2026-12-14 用户定所有地方一直打开）
         }.also { transcript.addView(it, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) }) }
 
         private fun newThinking(): TextView = TextView(a).apply {

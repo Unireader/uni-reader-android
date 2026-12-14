@@ -6,17 +6,14 @@ import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
-import android.text.Editable
-import android.text.InputType
-import android.text.TextWatcher
 import android.util.Log
 import android.view.Gravity
+import android.view.Menu
 import android.view.View
-import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
-import android.widget.ScrollView
+import android.widget.PopupMenu
 import android.widget.Toast
 import com.xvan.unireader.R
 import com.xvan.unireader.local.store.StoreQueue
@@ -27,13 +24,18 @@ import com.xvan.unireader.shared.NoteNode
 import com.xvan.unireader.shared.Sheet
 import com.xvan.unireader.shared.Ui
 import java.io.File
+import tech.xvanturing.markdownengine.MarkdownView
+import tech.xvanturing.markdownengine.MdFindBar
 import tech.xvanturing.markdownengine.MdWikiInfo
 
 /**
  * Markdown 笔记标签页的整页（`../docs/MARKDOWN-NOTES-PLAN.md`，模式1；同 [ExerciseController] 那样铺在 chrome 之下）。
  *
- * - **阅读**：自家引擎渲染（[MdRender]，公式同气泡 / 习题），`[[…]]` 可点（按名字解析，见 [MdNotes.Index]）、单独一行的
- *   `![[图]]` 画成图；**编辑**：原文输入框，停手 0.8 秒自动保存、切走 / 退到后台立即保存（同 Mac 三条）。
+ * - **边看边改**（2026-12-14 用户定，`../docs/ANDROID-MDCORE-PLAN.md` S5）：整页是引擎的编辑区 [MarkdownView]，同 Mac：排好版显示、
+ *   光标所在处露出标记；`[[…]]` 可点（按名字解析，见 [MdNotes.Index]），单独一行的 `![[图]]` 画成图（配置同只读视图，[MdRender.wire]）。
+ *   停手 0.8 秒自动保存、切走 / 退到后台立即保存（同 Mac 三条）。原来分「阅读 / 编辑」两种：阅读用引擎、编辑是原文输入框。
+ * - 编辑时链接地址收成图标、长公式照样显示成公式，点了弹框改（[MdNoteEdits]）；习题链接前面画做题状态（[ExLinkMarks]）；
+ *   遮住的内容（`||答案||` / `> [!hide]`）。标题行「⋯」：查找、全部显示 / 遮住、两个弹框的开关（同 Mac 显示菜单 / 右键菜单 / 设置）。
  * - 🔴 **只有用户在编辑框里改的才写回**（红线 9）；显示用的转换只在内存里。文件已不在就**不保存**
  *   （否则被删 / 被改名的笔记会在旧路径上被凭空建回来，同 Mac `MarkdownDocView.save`）。
  * - 每次切到这篇都重读文件（Mac 那边经离线镜像改过也能看到）；本地还有没存的输入时以本地为准。
@@ -57,24 +59,23 @@ class MdNoteController(private val a: Activity) {
         maxLines = 1
         ellipsize = android.text.TextUtils.TruncateAt.END
     }
-    private val modeButton = Ui.textButton(a, "", primary = true) { toggleEdit() }
+    private val menuButton = Ui.iconButton(a, R.drawable.ic_more, a.getString(R.string.md_more), Ui.onVariant(a)) { showMenu() }
     /** 镜像笔记：顶上那一行在编辑键的位置写「服务器镜像 · 只读」 */
     private val readOnlyTag = Ui.body(a, a.getString(R.string.md_mirror_readonly)).apply {
         textSize = 13f
         visibility = View.GONE
     }
-    private val readBox = LinearLayout(a).apply { orientation = LinearLayout.VERTICAL }
-    private val readScroll = ScrollView(a).apply { addView(readBox) }
-    private val edit = EditText(a).apply {
-        inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or
-            InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
-        gravity = Gravity.TOP or Gravity.START
-        textSize = 16f
-        setTextColor(Ui.onSurface(a))
-        background = null
-        isSingleLine = false
-        visibility = View.GONE
-    }
+    /** 整页的编辑区（自己滚动）。镜像笔记设成只读（能看、能点链接）。 */
+    val editor = MarkdownView(a)
+    /** 引擎自带的查找 / 替换栏（「⋯」→ 查找，或实体键盘 Ctrl+F）。 */
+    private val findBar = MdFindBar(a).apply { visibility = View.GONE }
+    private val marks = ExLinkMarks(a, editor)
+
+    // 要在 init 之前建好：编辑区在 init 里就可能回调 onTextChange
+    private val handler = Handler(Looper.getMainLooper())
+    private val saveLater = Runnable { save() }
+    /** 上次读进来 / 存下的正文：只改显示方式（遮住、收起地址）时引擎也会报一次改动，正文没变就不算没存的改动。 */
+    private var savedText: String? = null
 
     init {
         val column = LinearLayout(a).apply {
@@ -88,11 +89,11 @@ class MdNoteController(private val a: Activity) {
                 gravity = Gravity.CENTER_VERTICAL
                 addView(titleView, LinearLayout.LayoutParams(0, -2, 1f))
                 addView(readOnlyTag)
-                addView(modeButton)
+                addView(menuButton)
             },
         )
-        column.addView(readScroll, LinearLayout.LayoutParams(-1, 0, 1f))
-        column.addView(edit, LinearLayout.LayoutParams(-1, 0, 1f))
+        column.addView(findBar, LinearLayout.LayoutParams(-1, -2))
+        column.addView(editor, LinearLayout.LayoutParams(-1, 0, 1f))
         // 平板上一行太长读起来累：正文栏最宽 760dp，居中
         view.addView(
             column,
@@ -105,20 +106,48 @@ class MdNoteController(private val a: Activity) {
             val want = if (w > maxW) maxW else -1
             if (lp.width != want) { lp.width = want; column.layoutParams = lp }
         }
-        edit.addTextChangedListener(object : TextWatcher {
-            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
-            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
-            override fun afterTextChanged(s: Editable?) {
-                if (loading) return
+        editor.onTextChange = { text ->
+            if (!loading && text != savedText) {
                 dirty = true
                 handler.removeCallbacks(saveLater)
                 handler.postDelayed(saveLater, SAVE_DELAY_MS)
             }
-        })
+        }
+        MdRender.wire(a, editor, ::loadImage, ::onLink, ::wikiInfo)
+        editor.resolveLink = marks::resolve
+        editor.longMathLength = MdNoteEdits.LONG_MATH
+        applyEditPrefs()
+        editor.onLinkUrlClick = { click -> MdNoteEdits.editLinkUrl(a, editor, click); true }
+        editor.onMathClick = { click -> MdNoteEdits.editMath(a, editor, click); true }
+        findBar.attach(editor)
     }
 
-    private val handler = Handler(Looper.getMainLooper())
-    private val saveLater = Runnable { save() }
+    /** 「⋯」里两个开关的当前值推给编辑区。 */
+    private fun applyEditPrefs() {
+        editor.collapseLinkUrls = MdNoteEdits.collapseLinks(a)
+        editor.collapseLongMath = MdNoteEdits.collapseMath(a)
+    }
+
+    /** 标题行「⋯」：查找、遮住的内容全部显示 / 遮住（只对这一篇）、两个弹框的开关。 */
+    private fun showMenu() {
+        val menu = PopupMenu(a, menuButton, Gravity.END)
+        val items = listOf<Pair<String, () -> Unit>>(
+            a.getString(R.string.md_find) to { findBar.show() },
+            a.getString(R.string.md_show_hidden) to { editor.showAllHidden(true) },
+            a.getString(R.string.md_hide_hidden) to { editor.showAllHidden(false) },
+            a.getString(R.string.md_collapse_links) to { MdNoteEdits.setCollapseLinks(a, !MdNoteEdits.collapseLinks(a)); applyEditPrefs() },
+            a.getString(R.string.md_collapse_math) to { MdNoteEdits.setCollapseMath(a, !MdNoteEdits.collapseMath(a)); applyEditPrefs() },
+        )
+        items.forEachIndexed { i, (title, _) ->
+            val mi = menu.menu.add(Menu.NONE, i, i, title)
+            when (i) {
+                3 -> { mi.isCheckable = true; mi.isChecked = MdNoteEdits.collapseLinks(a) }
+                4 -> { mi.isCheckable = true; mi.isChecked = MdNoteEdits.collapseMath(a) }
+            }
+        }
+        menu.setOnMenuItemClickListener { mi -> items.getOrNull(mi.itemId)?.second?.invoke(); true }
+        menu.show()
+    }
 
     private var ws: File? = null
     private var queue: StoreQueue? = null
@@ -141,7 +170,6 @@ class MdNoteController(private val a: Activity) {
         private set
     private var dirty = false
     private var loading = false
-    private var editing = false
 
     /** 点 `[[…]]` 解析到一篇笔记：宿主开它（已开着就切过去） */
     var onOpenNote: (String) -> Unit = {}
@@ -153,6 +181,7 @@ class MdNoteController(private val a: Activity) {
     fun bind(q: StoreQueue?, dir: File?) {
         flush()
         queue = q
+        marks.queue = q
         ws = dir
         scan = null
         index = null
@@ -250,10 +279,10 @@ class MdNoteController(private val a: Activity) {
         titleView.text = titleOf(rel)
         view.visibility = View.VISIBLE
         val readOnly = MdNotes.isMirror(rel)
-        modeButton.visibility = if (readOnly) View.GONE else View.VISIBLE
         readOnlyTag.visibility = if (readOnly) View.VISIBLE else View.GONE
-        if (readOnly) editing = false
-        if (keepLocal) { showMode(); return }
+        if (editor.editable == readOnly) editor.editable = !readOnly
+        marks.reset()   // 可能刚在习题页做了题：链接前的状态重查
+        if (keepLocal) return
         Bg.submit("读笔记 $rel") {
             val f = MdNotes.file(dir, rel)
             val text = runCatching { f.readText(Charsets.UTF_8) }.getOrNull()
@@ -264,12 +293,12 @@ class MdNoteController(private val a: Activity) {
                     return@runOnUiThread
                 }
                 loading = true
-                edit.setText(text)
+                findBar.close()
+                editor.setText(text)
+                savedText = text
                 loading = false
                 dirty = false
                 shown = rel
-                if (text.isEmpty() && !readOnly) editing = true   // 空笔记直接进编辑（镜像不行）
-                showMode()
             }
         }
         queue?.submit("记上次打开 $rel") { s -> runCatching { s.mdDocOpened(rel) } }
@@ -297,7 +326,7 @@ class MdNoteController(private val a: Activity) {
      * 这篇此刻编辑器里的正文（含没存的输入）；没开着 / 还没读进来 = null，调用方读文件。
      * 安卓 Agent 的 `edit_markdown` 在它上面改（同 Mac「改的是编辑器里的字，用户没存的输入保留」）。
      */
-    fun liveText(rel: String): String? = if (current == rel && shown == rel) edit.text.toString() else null
+    fun liveText(rel: String): String? = if (current == rel && shown == rel) editor.text else null
 
     /**
      * 界面以外改了这篇的整份正文（Agent）：开着就换掉编辑器里的字并马上存，返回 true；
@@ -306,11 +335,10 @@ class MdNoteController(private val a: Activity) {
     fun applyExternalText(rel: String, text: String): Boolean {
         if (current != rel || shown != rel || MdNotes.isMirror(rel)) return false
         loading = true
-        edit.setText(text)
+        editor.setText(text)
         loading = false
         dirty = true
         flush()
-        if (!editing) render(text)
         return true
     }
 
@@ -319,7 +347,7 @@ class MdNoteController(private val a: Activity) {
         flush()
         current = null
         shown = null
-        editing = false
+        findBar.close()
         hideKeyboard()
         view.visibility = View.GONE
     }
@@ -344,50 +372,20 @@ class MdNoteController(private val a: Activity) {
             dirty = false
             return
         }
-        val text = edit.text.toString()
+        val text = editor.text
         runCatching { MdNotes.write(f, text) }
             .onSuccess {
                 dirty = false
+                savedText = text
                 com.xvan.unireader.local.server.ServerSync.noteSaved(dir)   // 服务器工作区：马上把这篇推上去
                 queue?.submit("笔记存盘时间戳 $rel") { s -> runCatching { s.touchMdDoc(rel) } }
             }
             .onFailure { Log.e(TAG, "存笔记失败 $rel", it) }
     }
 
-    // ---------- 阅读 / 编辑 ----------
-
-    private fun toggleEdit() {
-        if (current?.let(MdNotes::isMirror) == true) return
-        if (editing) flush()
-        editing = !editing
-        showMode()
-    }
-
-    private fun showMode() {
-        modeButton.text = a.getString(if (editing) R.string.md_done else R.string.md_edit)
-        if (editing) {
-            readScroll.visibility = View.GONE
-            edit.visibility = View.VISIBLE
-            edit.requestFocus()
-        } else {
-            hideKeyboard()
-            edit.visibility = View.GONE
-            readScroll.visibility = View.VISIBLE
-            render(edit.text.toString())
-        }
-    }
-
     private fun hideKeyboard() {
         val imm = a.getSystemService(android.content.Context.INPUT_METHOD_SERVICE) as? android.view.inputmethod.InputMethodManager
-        imm?.hideSoftInputFromWindow(edit.windowToken, 0)
-    }
-
-    private fun render(text: String) {
-        if (current?.let(MdNotes::isMirror) == true) {
-            MdRender.into(a, readBox, text, ::loadImage, ::onLink, emptyText = a.getString(R.string.md_empty_readonly), wiki = ::wikiInfo)
-        } else {
-            MdRender.into(a, readBox, text, ::loadImage, ::onLink, wiki = ::wikiInfo)
-        }
+        imm?.hideSoftInputFromWindow(editor.windowToken, 0)
     }
 
     /** 笔记里的图（`![[图]]` / `![](路径)`）：按附件解析（同 Obsidian：先相对路径、再按文件名全库找），后台解码 */

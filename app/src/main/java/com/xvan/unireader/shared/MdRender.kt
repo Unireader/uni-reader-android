@@ -9,6 +9,7 @@ import android.widget.LinearLayout
 import com.xvan.unireader.R
 import com.xvan.unireader.shared.anim.AnimBlockView
 import tech.xvanturing.markdownengine.MarkdownStaticView
+import tech.xvanturing.markdownengine.MarkdownView
 import tech.xvanturing.markdownengine.MdCustomBlockContext
 import tech.xvanturing.markdownengine.MdCustomBlockProvider
 import tech.xvanturing.markdownengine.MdCustomBlocks
@@ -52,8 +53,26 @@ object MdRender {
             box.removeAllViews()
             box.addView(v, LinearLayout.LayoutParams(-1, -2).apply { topMargin = Ui.dp(a, 8) })
             box.addView(View(a), LinearLayout.LayoutParams(-1, Ui.dp(a, 48)))
-            v.customBlocks = MdCustomBlocks().register("anim", AnimProvider)
         }
+        wire(a, v, image, onLink, wiki)
+        if (v.markdown != text) v.markdown = text
+    }
+
+    /**
+     * 一个引擎视图（只读视图或笔记编辑区）的共同配置：图（异步，见 [Images]）、点图 / 点链接交给 [onLink]（`uniwiki:` / `uniimg:` 前缀见 [MdDisplay]）、
+     * `[[…]]` 在不在、```anim 块、遮住的内容（`||答案||` / `> [!hide]`，所有地方一直打开，2026-12-14 用户定，同 Mac `MarkdownLook.track`）。
+     * 重复调用只换回调（同一个视图的图缓存留着）。
+     */
+    fun wire(
+        a: Activity,
+        v: MarkdownView,
+        image: (target: String, done: (Bitmap?) -> Unit) -> Unit,
+        onLink: (String) -> Unit,
+        wiki: ((String) -> MdWikiInfo)? = null,
+    ) {
+        AnimProvider.probeContext = a.applicationContext
+        if (v.customBlocks == null) v.customBlocks = MdCustomBlocks().register("anim", AnimProvider)
+        v.hideContent = true
         val imgs = (v.tag as? Images) ?: Images(v).also { v.tag = it }
         imgs.load = image
         v.images = { src -> imgs.get(src) }
@@ -64,14 +83,13 @@ object MdRender {
             true
         }
         if (v.resolveWiki !== wiki) v.resolveWiki = wiki
-        if (v.markdown != text) v.markdown = text
     }
 
     /**
      * 一个视图的图：地址 → 解码好的图（null = 拿过、没有）。没拿过的先报「没有」（引擎画一个占位框），后台去拿，
      * 同一拍里到齐的合并成一次 `reloadImages(这几张)`（引擎 v0.38.0），再要时从这里当场给。
      */
-    private class Images(private val view: MarkdownStaticView) {
+    private class Images(private val view: MarkdownView) {
         var load: (String, (Bitmap?) -> Unit) -> Unit = { _, done -> done(null) }
         private val got = HashMap<String, Bitmap?>()
         private val pending = HashSet<String>()

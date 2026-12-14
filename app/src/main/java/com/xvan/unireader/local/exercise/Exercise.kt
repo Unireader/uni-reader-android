@@ -240,6 +240,9 @@ data class ExMark(val field: String, val text: String, val nth: Int) {
 }
 
 /** 一道题做过几次（`exercise_attempt` 的统计，同 Mac `ExerciseAttemptStats`）。没做过的题不在统计里。 */
+/** 做题状态（[Exercise.progress]，同 Mac `ExerciseProgress`）。 */
+enum class ExProgress { NOT_DONE, RIGHT, WRONG, UNGRADED }
+
 data class ExAttemptStats(
     val attempts: Int = 0,
     val correct: Int = 0,
@@ -431,6 +434,24 @@ data class Exercise(
      * 链接写了 `redo=1` / `redo=0` 就照办；没写 = 错题才重来（在错题本里，或最近一次做错了）。
      */
     fun opensForRedo(s: ExAttemptStats?, asked: Boolean?): Boolean = asked ?: (wrong || lastResultWrong(s))
+
+    /**
+     * 这道题做过没有、做得怎样（笔记里习题链接前的图标，同 Mac `Exercise.progress`）：没做过 = 一次作答都没有（书上的作答也算做过）；
+     * 对错看练习页上显示的那次（选择题按现在的答案现判，填空 / 主观题用库里记的）；做过但没法判 = 待判。[ExProgress.WRONG] 与 [lastResultWrong] 是同一件事。
+     */
+    fun progress(s: ExAttemptStats?): ExProgress {
+        val correct: Boolean? = if (isChoice) earlierAnswer(s)?.second else when {
+            s == null -> null
+            s.lastAttemptId != null && s.lastAnswer != null -> s.lastPracticedCorrect
+            s.markedAttemptId != null && s.markedAnswer != null -> s.markedCorrect
+            else -> null
+        }
+        return when (correct) {
+            true -> ExProgress.RIGHT
+            false -> ExProgress.WRONG
+            null -> if ((s?.attempts ?: 0) == 0) ExProgress.NOT_DONE else ExProgress.UNGRADED
+        }
+    }
 
     /** 列表里一行显示的题干：去掉换行、并掉连续空白。 */
     val plainStem: String get() = payload.stem.split(Regex("\\s+")).filter { it.isNotEmpty() }.joinToString(" ")

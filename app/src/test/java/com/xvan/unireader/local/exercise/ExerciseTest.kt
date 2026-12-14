@@ -461,6 +461,24 @@ class ExerciseTest {
         assertFalse("链接写了 redo=0", lw.opensForRedo(wrong, false))
     }
 
+    /** 做题状态（笔记里习题链接前的图标），同 Mac `ExerciseTests` 的 progress 一段。 */
+    @Test
+    fun progress() {
+        val c = ex("c")   // 选择题，答案 B
+        assertEquals("一次都没做", ExProgress.NOT_DONE, c.progress(null))
+        assertEquals("做对", ExProgress.RIGHT, c.progress(ExAttemptStats(attempts = 1, correct = 1, lastAnswer = "B")))
+        assertEquals("做错", ExProgress.WRONG, c.progress(ExAttemptStats(attempts = 1, wrong = 1, lastAnswer = "A")))
+        assertEquals("只有书上的作答：按书上的判", ExProgress.RIGHT,
+            c.progress(ExAttemptStats(attempts = 1, markedAnswer = "B", markedAttemptId = "M1")))
+        val fill = ex("f", kind = Exercise.KIND_FILL)
+        assertEquals("填空做过、还没判", ExProgress.UNGRADED,
+            fill.progress(ExAttemptStats(attempts = 1, lastAnswer = "x", lastAttemptId = "A1", lastPracticedCorrect = null)))
+        assertEquals("填空判了错", ExProgress.WRONG,
+            fill.progress(ExAttemptStats(attempts = 1, lastAnswer = "x", lastAttemptId = "A1", lastPracticedCorrect = false)))
+        for (s in listOf(null, ExAttemptStats(attempts = 1, wrong = 1, lastAnswer = "A"), ExAttemptStats(attempts = 1, lastAnswer = "B")))
+            assertEquals("WRONG 与 lastResultWrong 是同一件事", c.lastResultWrong(s), c.progress(s) == ExProgress.WRONG)
+    }
+
     /** 习题链接的解析（Mac 生成的短写法 / 老的长写法 / redo），同 Mac `DeepLinkTests` 的 ex 一段。 */
     @Test
     fun exLink() {

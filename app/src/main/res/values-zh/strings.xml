@@ -772,4 +772,19 @@
     <string name="update_failed">查不到更新信息</string>
     <string name="update_failed_msg">请检查网络连接，稍后再试。</string>
     <string name="update_no_browser">没有找到浏览器，请打开这个地址下载：</string>
+    <string name="act_ok">确定</string>
+    <string name="md_link_address">链接地址</string>
+    <string name="md_formula">公式</string>
+    <string name="md_display_formula">块公式</string>
+    <string name="md_edit_target_changed">这一段在别处被改过了，没有写入。</string>
+    <string name="md_find">查找</string>
+    <string name="md_show_hidden">显示全部遮住的内容</string>
+    <string name="md_hide_hidden">遮住全部</string>
+    <string name="md_collapse_links">链接地址收成图标</string>
+    <string name="md_collapse_math">长公式在弹出框里编辑</string>
+    <string name="ex_progress_not_done">没做过</string>
+    <string name="ex_progress_right">做对了</string>
+    <string name="ex_progress_wrong">做错了</string>
+    <string name="ex_progress_ungraded">待判</string>
+    <string name="ex_link_missing">这道题已不在工作区里</string>
 </resources>

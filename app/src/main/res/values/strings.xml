@@ -777,4 +777,19 @@
     <string name="update_failed">Couldn’t Check for Updates</string>
     <string name="update_failed_msg">Check your network connection and try again later.</string>
     <string name="update_no_browser">No browser found. Open this address to download:</string>
+    <string name="act_ok">OK</string>
+    <string name="md_link_address">Link Address</string>
+    <string name="md_formula">Formula</string>
+    <string name="md_display_formula">Display Formula</string>
+    <string name="md_edit_target_changed">This part of the note changed in the meantime, so nothing was written.</string>
+    <string name="md_find">Find</string>
+    <string name="md_show_hidden">Show All Hidden Content</string>
+    <string name="md_hide_hidden">Hide All Hidden Content</string>
+    <string name="md_collapse_links">Show Link Addresses as an Icon</string>
+    <string name="md_collapse_math">Edit Long Formulas in a Popup</string>
+    <string name="ex_progress_not_done">Not done yet</string>
+    <string name="ex_progress_right">Right</string>
+    <string name="ex_progress_wrong">Wrong</string>
+    <string name="ex_progress_ungraded">Not graded yet</string>
+    <string name="ex_link_missing">This exercise is no longer in the workspace</string>
 </resources>

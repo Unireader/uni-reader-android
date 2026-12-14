@@ -258,7 +258,9 @@
 - **Markdown 笔记（2026-10-29，`../../../docs/MARKDOWN-NOTES-PLAN.md`）**：可写的只有内建 `Notes/`；Mac 引用的外部目录存的是 Mac 绝对路径，
   服务器工作区里看它的只读镜像（2026-12-01，见下一条「引用目录镜像」），连镜像都没有的只在抽屉里提一句名字。
   纯逻辑 `local/MdNotes`（扫描跳过 `.` 开头与 `trash`、多级树、`[[…]]` 解析次序同 Mac `NoteIndex`、显示用转换：`[[目标|别名]]` →
-  `[别名](uniwiki:目标)`，单独一行的 `![[图]]` 画成图）；界面 `local/MdNoteController`（阅读 / 编辑两态，停手 0.8 秒 / 切走 / 退后台存）；
+  `[别名](uniwiki:目标)`，单独一行的 `![[图]]` 画成图）；界面 `local/MdNoteController`（2026-12-14 起整页是引擎的编辑区 `MarkdownView`，边看边改、镜像笔记只读，停手 0.8 秒 / 切走 / 退后台存；
+  标题行「⋯」：查找（引擎 `MdFindBar`）、遮住的内容全部显示 / 遮住、两个弹框的开关；弹框 `local/MdNoteEdits`（链接地址、长公式带预览，写回判断是纯函数、JVM 单测 `MdNoteEditsTest`）；
+  习题链接前的做题状态 `local/ExLinkMarks`（口径 `Exercise.progress`）；界面测试 `MdNoteEditorTest`，只在 iQOO 跑）；
   标签 docId = `md:<相对路径>`（`TabSet.MD_PREFIX`）；`md_doc` 只当扫描缓存对账。🔴 **只写用户在编辑框里改的**（红线 9），文件已不在就不存；
   删除 = 挪进 `Notes/.trash/`（Obsidian 的回收站目录，两端扫描都跳过），不进 `Trash/`（Mac 不认那种条目）。
 - **引用目录的服务器镜像（2026-12-01，`../../../docs/MARKDOWN-NOTES-PLAN.md §26`，↔ Mac `ServerNoteSync.publishMirror / subscribeMirror`）**：
@@ -275,6 +277,8 @@
 - **笔记阅读态（两模式）**：`shared/MdRender` 把整篇交给自家引擎的 `MarkdownStaticView`（2026-12-11 起，`../../../docs/ANDROID-MDCORE-PLAN.md` S1）：
   callout、引用里的块公式、表格（含合并单元格）、`==高亮==` 都由引擎画、和 Mac 一致；```anim 是引擎的自定义块（`AnimBlockView`）；
   图一律异步，到了用 `reloadImages`；点链接给宿主的仍是 `uniwiki:` / `uniimg:` 显示用链接（`MdDisplay`）。测试 `MdRenderTest`。
+  这套配置（图、点链接、`[[…]]`、anim 块、遮住的内容）在 `MdRender.wire`，笔记编辑区也用它。遮住的内容（`hideContent`）只读视图、习题、Agent 回复、笔记都开着；
+  页面上的批注气泡（`MdTextBlock`）没开：它点不了，遮住就再也看不到（`../../../docs/TODO.md`）。
   Agent 回复同一种视图，流式碎片经 `shared/MdStream` 按 80ms 并流（测试 `MdStreamTest`）。
 - **模式2 显示高亮 / 选区批注底色（2026-11-15）**：Mac 的页图只画 PDF，这一层平板自己画：收 `marks`(0x64，`../../../docs/PROTOCOL.md §4.11`)
   → `PadActivity.onMarks` → `setTextFills`（共用的 `TextFill` / `PadOverlays.drawTextFill`），透明度口径同模式1 读库那段。

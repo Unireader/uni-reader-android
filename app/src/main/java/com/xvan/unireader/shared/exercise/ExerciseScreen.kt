@@ -1677,6 +1677,7 @@ class ExerciseScreen(private val a: Activity, private val host: ExHost) {
         MdLook.compact(engine)
         MdLook.system(engine, a)
         selectable = false
+        hideContent = true   // 遮住的内容（`||答案||` / `> [!hide]`），所有地方一直打开（2026-12-14 用户定）
     }
 
     /** 完形填空空号的样子（同 `local/exercise/ExPassage.blankLabel` / Mac `ExercisePassage.blankLabel`）。 */
