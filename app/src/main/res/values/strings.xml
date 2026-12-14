@@ -364,6 +364,14 @@
     <string name="board_image">Image</string>
     <!-- 回收站 / 备份（模式1，2026-10-29，BACKUP-PLAN.md） -->
     <string name="trash_title">Trash</string>
+    <string name="upgrade_menu">Upgrade Data…</string>
+    <string name="upgrade_title">Upgrade Data</string>
+    <string name="upgrade_none">Everything in this workspace is up to date.</string>
+    <string name="upgrade_exercise_links">Shorten exercise links in notes: %2$d in %1$d notes</string>
+    <string name="upgrade_only_these">Only these parts change; the rest of each note stays as written.</string>
+    <string name="upgrade_go">Upgrade</string>
+    <string name="upgrade_done">Upgraded: %2$d links in %1$d notes</string>
+    <string name="upgrade_failed">%d notes could not be changed</string>
     <string name="trash_open">Trash…</string>
     <string name="trash_empty_list">The trash is empty.</string>
     <string name="trash_restore">Restore</string>

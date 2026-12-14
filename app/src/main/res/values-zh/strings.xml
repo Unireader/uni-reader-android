@@ -359,6 +359,14 @@
     <string name="board_image">图片</string>
     <!-- 回收站 / 备份（模式1，2026-10-29，BACKUP-PLAN.md） -->
     <string name="trash_title">回收站</string>
+    <string name="upgrade_menu">数据升级…</string>
+    <string name="upgrade_title">数据升级</string>
+    <string name="upgrade_none">这个工作区的数据已经是最新的。</string>
+    <string name="upgrade_exercise_links">笔记里的习题链接改成短写法：%1$d 篇笔记里 %2$d 处</string>
+    <string name="upgrade_only_these">只改这些地方，笔记里别的字不动。</string>
+    <string name="upgrade_go">升级</string>
+    <string name="upgrade_done">已升级：%1$d 篇笔记里 %2$d 处链接</string>
+    <string name="upgrade_failed">%d 篇没改成</string>
     <string name="trash_open">回收站…</string>
     <string name="trash_empty_list">回收站是空的。</string>
     <string name="trash_restore">恢复</string>

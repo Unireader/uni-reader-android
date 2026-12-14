@@ -145,6 +145,8 @@ class MdNoteController(private val a: Activity) {
 
     /** 点 `[[…]]` 解析到一篇笔记：宿主开它（已开着就切过去） */
     var onOpenNote: (String) -> Unit = {}
+    /** 笔记里点了习题链接 `unireader://…&ex=`（安卓没注册这个 scheme，交给系统打不开；2026-12-12 起本端自己开那道题）。 */
+    var onOpenExercise: (com.xvan.unireader.local.exercise.ExLink) -> Unit = {}
     /** 目录树变了（扫完一遍）：宿主刷抽屉 / 标签标题 */
     var onTreeChanged: () -> Unit = {}
 
@@ -418,6 +420,8 @@ class MdNoteController(private val a: Activity) {
                 if (rel == null) Toast.makeText(a, a.getString(R.string.md_not_found, target), Toast.LENGTH_SHORT).show()
                 else showAttachment(rel)
             }
+            com.xvan.unireader.local.exercise.ExLink.parse(link) != null ->
+                onOpenExercise(com.xvan.unireader.local.exercise.ExLink.parse(link)!!)
             else -> runCatching { a.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(link))) }
                 .onFailure { Log.w(TAG, "打不开链接 $link", it) }
         }

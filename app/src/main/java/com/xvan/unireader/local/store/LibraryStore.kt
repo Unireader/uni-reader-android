@@ -1234,9 +1234,14 @@ class LibraryStore(private val db: Db) : Closeable {
         return rows.size
     }
 
+    /** 按 id 认题。也认前缀（≥ 8 位、不分大小写：Mac 2026-12-12 起生成的短链接 `&ex=<前 8 位>`）——只在恰好一道对得上时算数。 */
     fun exercise(id: String): com.xvan.unireader.local.exercise.Exercise? {
         if (!hasExerciseTables()) return null
-        return db.query("SELECT * FROM exercise WHERE id=?", arrayOf(id)) { exercise(it) }.firstOrNull()
+        db.query("SELECT * FROM exercise WHERE id=?", arrayOf(id)) { exercise(it) }.firstOrNull()?.let { return it }
+        val key = id.trim()
+        if (key.length < 8 || key.length > 36) return null
+        val hits = db.query("SELECT * FROM exercise WHERE UPPER(id) LIKE ? LIMIT 2", arrayOf(key.uppercase() + "%")) { exercise(it) }
+        return hits.singleOrNull()
     }
 
     /** 侧栏 / 抽屉要的数：总数 / 错题本 / 收藏 / 每篇几道 + 每篇每个章节几道（两条 GROUP BY，同 Mac）。 */

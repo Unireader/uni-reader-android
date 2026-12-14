@@ -181,6 +181,8 @@
   「哪一组题」都在抽屉里选（错题本、收藏都按书 → 章展开），顶栏的筛选是「重做上次做错的」「只看没做过」两个开关（至多开一个），
   `ExDeckView.noFilter` 为真（错题本那一支）时不显示——模式2 由 Mac 在 `exDeck` 尾部告诉，平板不去解析范围键。
   · 模式1 = `local/ExerciseController`：纯逻辑 `local/exercise/Exercise.kt`（逐条照抄 Mac `Exercise.swift`，JVM 单测 `ExerciseTest`）+
+    数据升级 `local/DataUpgradeUi.kt` + `local/exercise/ExLinkUpgrade.kt`（习题长链接改短，逐条照抄 Mac `ExerciseLinkUpgrade`，单测 `ExLinkUpgradeTest`）+
+    习题链接解析 `local/exercise/ExLink.kt`（笔记 / 网页里点 `unireader://…&ex=<id 或前 8 位>[&redo=1|0]`，`../docs/URL-SCHEME-PLAN.md §7`）+
   一组题的进度 `LocalExerciseDeck`（照 Mac `ExerciseDeck`：快照、这一轮的作答、再做一次、筛选）+ `LibraryStore` 的习题一节（SQL 照抄 Mac）。
   标签页 docId 存 `ex:<范围键>`（公用，错题本一支另一个）/ `exs:<范围键>`（长按「在新标签页中打开」），同 Mac `StoredTab`。
   看原题 = 本机 Pdfium 出整页再裁框；设章节读 `PdfSource.toc`。删除界面还没做（回收站已有 `trashArchiveExercises`，见「回收站」）。

@@ -426,6 +426,12 @@ data class Exercise(
         return false
     }
 
+    /**
+     * 从链接打开这道题时要不要「当没做过、重新来」（以前的作答先不显示；同 Mac `Exercise.opensForRedo`，2026-12-12 用户定）：
+     * 链接写了 `redo=1` / `redo=0` 就照办；没写 = 错题才重来（在错题本里，或最近一次做错了）。
+     */
+    fun opensForRedo(s: ExAttemptStats?, asked: Boolean?): Boolean = asked ?: (wrong || lastResultWrong(s))
+
     /** 列表里一行显示的题干：去掉换行、并掉连续空白。 */
     val plainStem: String get() = payload.stem.split(Regex("\\s+")).filter { it.isNotEmpty() }.joinToString(" ")
 

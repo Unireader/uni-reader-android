@@ -45,6 +45,8 @@ class WorkspaceActions(private val a: Activity, private val host: Host) {
         fun reopen()
         /** 显示回收站（宿主那份，恢复后会重读开着的标签） */
         fun showTrash()
+        /** 「数据升级」：旧数据改成新写法（[DataUpgradeUi]，要宿主的笔记编辑器） */
+        fun upgradeData()
     }
 
     /** 表头那一行要用的工作区信息（在库队列上读，[load]） */
@@ -183,6 +185,8 @@ class WorkspaceActions(private val a: Activity, private val host: Host) {
                 item(R.drawable.ic_monitor, a.getString(R.string.srv_upload)) { ServerUi.upload(a, ws, name) { host.reopen() } }
             }
         }
+        // 旧数据改成新写法（同 Mac 工作区菜单「数据升级…」；服务器镜像 / 离线副本也能升级，写的是本机这份）
+        item(R.drawable.ic_enhance, a.getString(R.string.upgrade_menu)) { host.upgradeData() }
         item(R.drawable.ic_delete, a.getString(R.string.trash_open)) { host.showTrash() }
         dlg = sheet.content(list).action(a.getString(R.string.act_cancel)).show()
     }

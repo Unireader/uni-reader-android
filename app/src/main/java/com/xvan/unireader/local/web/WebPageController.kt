@@ -53,7 +53,7 @@ class WebPageController(private val a: Activity) {
     }
 
     /** 页面里点了 `unireader://open?ex=…`：宿主打开那道题（主线程）。 */
-    var onOpenExercise: (String) -> Unit = {}
+    var onOpenExercise: (com.xvan.unireader.local.exercise.ExLink) -> Unit = {}
 
     val view = FrameLayout(a).apply {
         setBackgroundColor(Ui.surface(a))
@@ -300,7 +300,7 @@ class WebPageController(private val a: Activity) {
             val scheme = u.scheme?.lowercase() ?: return false
             // `unireader://open?ex=<习题 id>`：打开本工作区里那道题的练习页（只认 ex；别的参数本端不处理，同 Mac `DeepLinkRouter` 的 ex 一支）
             if (scheme == "unireader") {
-                if (request.isForMainFrame) u.getQueryParameter("ex")?.takeIf { it.isNotEmpty() }?.let { onOpenExercise(it) }
+                if (request.isForMainFrame) com.xvan.unireader.local.exercise.ExLink.parse(u.toString())?.let { onOpenExercise(it) }
                 return true
             }
             if (scheme == "about" || scheme == "data" || scheme == "blob" || scheme == "javascript") return false

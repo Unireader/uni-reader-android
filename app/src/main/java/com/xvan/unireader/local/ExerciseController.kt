@@ -12,6 +12,7 @@ import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import com.xvan.unireader.R
+import com.xvan.unireader.local.exercise.ExAttemptStats
 import com.xvan.unireader.local.exercise.ExChapter
 import com.xvan.unireader.local.exercise.ExChapterNode
 import com.xvan.unireader.local.exercise.ExDoneSummary
@@ -202,9 +203,15 @@ class ExerciseController(private val a: Activity) : ExHost {
 
     /** 要停在哪道题（Agent `open_exercises` 的 `exercise_id`）：这一组读进来之后跳过去，跳完清掉。 */
     private var pendingFocus: String? = null
+    /** 跳过去之后要不要把以前的作答先藏起来（从链接打开：`Exercise.opensForRedo`）；null = 不是从链接来的，不动。 */
+    private var pendingRedo: ((Exercise, ExAttemptStats?) -> Boolean)? = null
 
-    /** 停在这道题：眼下这组已读好就当场跳，否则等 [reload] 读完再跳（同 Mac `open_exercises` 的 `exercise_id`）。 */
-    fun focus(exerciseId: String) {
+    /**
+     * 停在这道题：眼下这组已读好就当场跳，否则等 [reload] 读完再跳（同 Mac `open_exercises` 的 `exercise_id`）。
+     * `fromLink` = 从 `unireader://…&ex=` 打开（`redo` 是链接里写的，null = 没写）：错题 / redo=1 时以前的作答先不显示（同 Mac）。
+     */
+    fun focus(exerciseId: String, fromLink: Boolean = false, redo: Boolean? = null) {
+        pendingRedo = if (fromLink) { e, s -> e.opensForRedo(s, redo) } else null
         pendingFocus = exerciseId
         val d = deck ?: return
         if (d.loaded && takeFocus(d)) render()
@@ -216,6 +223,9 @@ class ExerciseController(private val a: Activity) : ExHost {
         if (i < 0) return false
         d.index = i
         pendingFocus = null
+        val e = d.items[i]
+        if (pendingRedo?.invoke(e, d.stats[e.id]) == true) d.redo(listOf(e.id))
+        pendingRedo = null
         return true
     }
 

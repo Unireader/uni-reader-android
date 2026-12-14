@@ -313,6 +313,11 @@ class ReaderActivity : Activity() {
             }
             override fun reopen() = reopenWorkspace()
             override fun showTrash() = this@ReaderActivity.showTrash()
+            override fun upgradeData() {
+                val dir = workspace ?: return
+                val q = queue ?: return
+                DataUpgradeUi.run(this@ReaderActivity, dir, q, md)
+            }
         })
     }
 
@@ -1000,9 +1005,10 @@ class ReaderActivity : Activity() {
         }
         md = MdNoteController(this).apply {
             onOpenNote = { rel -> openDoc(TabSet.mdKey(rel)) }
+            onOpenExercise = { l -> openExerciseById(l.exerciseId, l.redo) }
             onTreeChanged = { pushDrawerLibrary(); refreshMdTitles() }
         }
-        webPage = com.xvan.unireader.local.web.WebPageController(this).apply { onOpenExercise = { openExerciseById(it) } }
+        webPage = com.xvan.unireader.local.web.WebPageController(this).apply { onOpenExercise = { l -> openExerciseById(l.exerciseId, l.redo) } }
         exercise = ExerciseController(this).apply {
             onGroups = { drawer.setExercises(it) }
             onDataChanged = { webPage.exercisesChanged() }
@@ -1918,8 +1924,11 @@ class ReaderActivity : Activity() {
      * ① 已经有标签开着这一组 → 切过去（`newTab` 且它是公用的 → 就地改成单独开的，不开一个重复的）；
      * ② 否则不要新标签 → 同一支的公用标签就地换成这一组；③ 都没有 → 新开（`newTab` = 单独开的）。
      */
-    /** 网页里点了 `unireader://open?ex=<id>`：找到这道题 → 开它所在的那一组、停在它上面（同 Agent `open_exercises` 只给 exercise_id）。 */
-    private fun openExerciseById(id: String) {
+    /**
+     * 网页 / 笔记里点了 `unireader://open?…&ex=<id 或前 8 位>`：找到这道题 → 开它所在的那一组、停在它上面（同 Agent `open_exercises` 只给 exercise_id）；
+     * 错题或链接写了 `redo=1` 时以前的作答先不显示（同 Mac，2026-12-12）。
+     */
+    private fun openExerciseById(id: String, redo: Boolean? = null) {
         val q = queue ?: return
         q.submit("网页打开习题 ${id.take(8)}", { s -> s.exercise(id) }, { e ->
             if (e == null) {
@@ -1927,7 +1936,7 @@ class ReaderActivity : Activity() {
                 return@submit
             }
             val scope = e.documentId?.let { ExScope.Document(it) } ?: ExScope.Chapter(ExScope.LOOSE_ID, listOfNotNull(e.group))
-            exercise.focus(e.id)
+            exercise.focus(e.id, fromLink = true, redo = redo)
             openExercises(scope.key, newTab = false)
         })
     }

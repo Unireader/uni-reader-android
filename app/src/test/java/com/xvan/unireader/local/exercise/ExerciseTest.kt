@@ -447,6 +447,36 @@ class ExerciseTest {
         assertEquals("换筛选：停在原来那道", "q6", d.current?.id)
     }
 
+    /** 从链接打开要不要重来（同 Mac `ExerciseTests`「从链接打开要不要重来」一段，2026-12-12）。 */
+    @Test
+    fun opensForRedo() {
+        val lw = ex("lw")   // 答案 B
+        val right = ExAttemptStats(attempts = 1, correct = 1, lastAnswer = "B")
+        val wrong = ExAttemptStats(attempts = 1, wrong = 1, lastAnswer = "A")
+        assertFalse("做对的", lw.opensForRedo(right, null))
+        assertFalse("没做过的", lw.opensForRedo(null, null))
+        assertTrue("最近一次错：默认重来", lw.opensForRedo(wrong, null))
+        assertTrue("在错题本里（哪怕最近一次对了）", ex("w", wrong = true).opensForRedo(right, null))
+        assertTrue("链接写了 redo=1", lw.opensForRedo(right, true))
+        assertFalse("链接写了 redo=0", lw.opensForRedo(wrong, false))
+    }
+
+    /** 习题链接的解析（Mac 生成的短写法 / 老的长写法 / redo），同 Mac `DeepLinkTests` 的 ex 一段。 */
+    @Test
+    fun exLink() {
+        assertEquals(ExLink("09C0A673", true),
+            ExLink.parse("unireader://open?wsid=FADCCB32-8652-4668-9471-6A6EB96EB8A7&ex=09C0A673&redo=1"))
+        assertEquals("老的长写法（带路径）", ExLink("09C0A673-958B-498B-B063-F4E53FC10EA1", null),
+            ExLink.parse("unireader://open?ws=%2FUsers%2Fxvan%2FLibrary%2FApplication%20Support%2F408.unrd&wsid=W&ex=09C0A673-958B-498B-B063-F4E53FC10EA1"))
+        assertEquals(false, ExLink.parse("unireader://open?ex=E1&redo=0")?.redo)
+        assertEquals("参数名不分大小写", ExLink("E1", true), ExLink.parse("UNIREADER://open?EX=E1&REDO=true"))
+        assertNull("写坏的 redo = 没写", ExLink.parse("unireader://open?ex=E1&redo=maybe")?.redo)
+        assertNull("没有 ex", ExLink.parse("unireader://open?doc=D1&page=3"))
+        assertNull("md 优先（同 Mac）", ExLink.parse("unireader://open?md=n&ex=E1"))
+        assertNull("别的地址", ExLink.parse("https://example.com/?ex=1"))
+        assertNull("坏地址", ExLink.parse("unireader://open?ex=%ZZ"))
+    }
+
     /** 「上一次的结果是错的」各种情形，与 Mac `spike/exercise-test.swift` 的 `lastResultWrong` 一段逐条对应。 */
     @Test
     fun lastResultWrong() {
